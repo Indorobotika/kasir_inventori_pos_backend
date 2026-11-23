@@ -129,12 +129,6 @@ class RawMaterialController extends Controller
 
     public function index(Request $request)
     {
-        $allowedSizes = [10, 20, 50];
-        $perPage = (int) $request->query('per_page', 10);
-        if (!in_array($perPage, $allowedSizes, true)) {
-            $perPage = 10;
-        }
-
         $query = RawMaterial::with('category')->orderByDesc('id');
 
         $search = trim((string) $request->query('search', ''));
@@ -151,6 +145,30 @@ class RawMaterialController extends Controller
 
         if ($request->has('is_sellable') && $request->query('is_sellable') !== '' && $request->query('is_sellable') !== null) {
             $query->where('is_sellable', filter_var($request->query('is_sellable'), FILTER_VALIDATE_BOOLEAN) ? 1 : 0);
+        }
+
+        if ($request->boolean('all')) {
+            $items = $query->get();
+            $count = $items->count();
+
+            return response()->json([
+                'status'     => 'success',
+                'data'       => $items,
+                'pagination' => [
+                    'current_page' => 1,
+                    'last_page'    => 1,
+                    'per_page'     => $count,
+                    'total'        => $count,
+                    'from'         => $count > 0 ? 1 : 0,
+                    'to'           => $count,
+                ],
+            ]);
+        }
+
+        $allowedSizes = [10, 20, 50, 100, 500];
+        $perPage = (int) $request->query('per_page', 10);
+        if (!in_array($perPage, $allowedSizes, true)) {
+            $perPage = 10;
         }
 
         $paginated = $query->paginate($perPage);
