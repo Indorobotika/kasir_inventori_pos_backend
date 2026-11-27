@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
 use Carbon\Carbon;
 use App\Models\Order;
 use App\Models\OrderDetail;
@@ -97,6 +98,66 @@ class PosController extends Controller
             'description'      => $description,
             'transaction_date' => now()->toDateString(),
         ]);
+    }
+
+    /**
+     * Kembalikan stok bahan baku dari resep produk jika produk memiliki komponen bahan baku.
+     * Mengembalikan true jika stok bahan baku berhasil dipulihkan, false jika tidak ada resep.
+     */
+    private function restoreRecipeRawMaterials(Product $product, float $orderQty): bool
+    {
+        if ($orderQty <= 0) {
+            return false;
+        }
+
+        $product->loadMissing('recipes.rawMaterial');
+        if (!$product->recipes || $product->recipes->count() === 0) {
+            return false;
+        }
+
+        $restoredAny = false;
+        foreach ($product->recipes as $recipe) {
+            $rawMaterialId = (int) ($recipe->raw_material_id ?? ($recipe->rawMaterial ? $recipe->rawMaterial->id : 0));
+            $needed = (float) ($recipe->qty_needed ?? 0) * $orderQty;
+
+            if ($rawMaterialId > 0 && $needed > 0) {
+                $rawMaterial = RawMaterial::lockForUpdate()->find($rawMaterialId);
+                if ($rawMaterial) {
+                    $rawMaterial->increment('stock', $needed);
+                    $restoredAny = true;
+                }
+            }
+        }
+
+        return $restoredAny;
+    }
+
+    /**
+     * Kembalikan stok bahan baku secara langsung berdasarkan ID, SKU, atau nama.
+     */
+    private function restoreDirectRawMaterial($rawMaterialId = 0, string $sku = '', string $name = '', float $qty = 0): void
+    {
+        if ($qty <= 0) {
+            return;
+        }
+
+        $rawMaterial = null;
+
+        if ((int) $rawMaterialId > 0) {
+            $rawMaterial = RawMaterial::lockForUpdate()->find((int) $rawMaterialId);
+        }
+
+        if (!$rawMaterial && $sku !== '' && Schema::hasColumn('raw_materials', 'sku')) {
+            $rawMaterial = RawMaterial::lockForUpdate()->where('sku', $sku)->first();
+        }
+
+        if (!$rawMaterial && $name !== '' && Schema::hasColumn('raw_materials', 'name')) {
+            $rawMaterial = RawMaterial::lockForUpdate()->where('name', $name)->first();
+        }
+
+        if ($rawMaterial) {
+            $rawMaterial->increment('stock', $qty);
+        }
     }
 
     public function paymentPos(Request $request)
@@ -496,7 +557,16 @@ class PosController extends Controller
             $invoiceNumber = $order->invoice_number;
             $nominal       = (float) $order->total_bill;
 
-            // 1. Kembalikan stok bahan baku & produk berdasarkan detail order
+            // Cek apakah invoice ini berasal dari order e-commerce
+            $ecomOrder = Schema::hasTable('ecommerce_orders')
+                ? DB::table('ecommerce_orders')->where('order_code', $invoiceNumber)->first()
+                : null;
+
+            $ecomItems = ($ecomOrder && Schema::hasTable('ecommerce_order_items'))
+                ? DB::table('ecommerce_order_items')->where('ecommerce_order_id', $ecomOrder->id)->get()
+                : collect();
+
+            // 1. Kembalikan stok bahan baku & produk berdasarkan detail order kasir
             foreach ($order->details as $detail) {
                 $qty = (float) ($detail->quantity ?? 0);
                 if ($qty <= 0) {
@@ -504,28 +574,62 @@ class PosController extends Controller
                 }
 
                 if (!empty($detail->raw_material_id)) {
-                    $rawMaterial = RawMaterial::lockForUpdate()->find($detail->raw_material_id);
-                    if ($rawMaterial) {
-                        $rawMaterial->increment('stock', $qty);
-                    }
+                    $this->restoreDirectRawMaterial(
+                        (int) $detail->raw_material_id,
+                        '',
+                        (string) ($detail->item_name ?? ''),
+                        $qty
+                    );
                 } elseif (!empty($detail->product_id)) {
-                    $product = Product::with('recipes')->lockForUpdate()->find($detail->product_id);
+                    $product = Product::with('recipes.rawMaterial')->lockForUpdate()->find($detail->product_id);
                     if ($product) {
                         $productType = strtolower(trim((string) ($product->product_type ?? $product->type ?? 'retail')));
+                        $isRecipe = in_array($productType, ['resep', 'recipe'], true)
+                            || ($product->recipes && $product->recipes->count() > 0);
 
-                        if ($productType === 'resep' || $productType === 'recipe') {
-                            foreach ($product->recipes as $recipe) {
-                                $rawMaterialId = $recipe->raw_material_id ?? ($recipe->rawMaterial ? $recipe->rawMaterial->id : null);
-                                $needed = (float) ($recipe->qty_needed ?? 0) * $qty;
-                                if ($rawMaterialId && $needed > 0) {
-                                    $rawMaterial = RawMaterial::lockForUpdate()->find($rawMaterialId);
-                                    if ($rawMaterial) {
-                                        $rawMaterial->increment('stock', $needed);
-                                    }
-                                }
+                        if ($isRecipe) {
+                            $restoredRecipe = $this->restoreRecipeRawMaterials($product, $qty);
+                            if (!$restoredRecipe) {
+                                $product->increment('stock', $qty);
                             }
                         } else {
                             $product->increment('stock', $qty);
+                        }
+                    }
+                }
+            }
+
+            // 1b. Kembalikan stok bahan baku dari item e-commerce jika order berasal dari ecommerce_orders
+            foreach ($ecomItems as $eItem) {
+                $eQty = (float) ($eItem->qty ?? 0);
+                if ($eQty <= 0) {
+                    continue;
+                }
+
+                $eType   = strtolower(trim((string) ($eItem->product_type_snapshot ?? 'retail')));
+                $eProdId = (int) ($eItem->product_id ?? 0);
+                $eSku    = trim((string) ($eItem->sku_snapshot ?? ''));
+                $eTitle  = trim((string) ($eItem->title_snapshot ?? ''));
+
+                if ($eType === 'raw_material') {
+                    // Pada item raw_material e-commerce, product_id bisa berisi raw_materials.id atau products.id
+                    $rmIdFromProduct = 0;
+                    if ($eProdId > 0 && Schema::hasTable('products')) {
+                        $prodRow = DB::table('products')->where('id', $eProdId)->first();
+                        if ($prodRow && Schema::hasColumn('products', 'raw_material_id') && !empty($prodRow->raw_material_id)) {
+                            $rmIdFromProduct = (int) $prodRow->raw_material_id;
+                        }
+                    }
+
+                    $candidateRmId = $rmIdFromProduct > 0 ? $rmIdFromProduct : $eProdId;
+                    $this->restoreDirectRawMaterial($candidateRmId, $eSku, $eTitle, $eQty);
+                } elseif ($eProdId > 0) {
+                    $product = Product::with('recipes.rawMaterial')->lockForUpdate()->find($eProdId);
+                    $hasRecipes = $product && $product->recipes && $product->recipes->count() > 0;
+
+                    if (in_array($eType, ['resep', 'recipe'], true) || $hasRecipes) {
+                        if ($product) {
+                            $this->restoreRecipeRawMaterials($product, $eQty);
                         }
                     }
                 }
