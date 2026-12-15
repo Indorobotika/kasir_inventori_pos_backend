@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\AnalyticsAiAdvisorService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Carbon\CarbonPeriod;
@@ -517,4 +518,27 @@ class AnalyticsController extends Controller
 
         return response()->json($payload);
     }
+
+        public function aiAnalysis(Request $request, AnalyticsAiAdvisorService $aiAdvisor)
+    {
+        $days         = max(1, (int) $request->get('days', 30));
+        $selectedYear = max(2000, (int) $request->get('year', now()->year));
+        $forceRefresh = filter_var($request->get('refresh', false), FILTER_VALIDATE_BOOLEAN);
+
+        $dashboardRequest  = Request::create('/analytics/dashboard', 'GET', [
+            'days' => $days,
+            'year' => $selectedYear,
+        ]);
+        $dashboardResponse = $this->dashboard($dashboardRequest);
+        $decodedPayload    = json_decode($dashboardResponse->getContent(), true);
+        $dashboardPayload  = is_array($decodedPayload) ? $decodedPayload : [];
+
+        $result = $aiAdvisor->analyze($dashboardPayload, $days, $selectedYear, $forceRefresh);
+
+        return response()->json([
+            'success' => true,
+            'data'    => $result,
+        ]);
+    }
+
 }
