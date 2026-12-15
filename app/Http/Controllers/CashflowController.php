@@ -53,9 +53,36 @@ class CashflowController extends Controller
         return 'CASH';
     }
 
+    /**
+     * Terapkan filter rentang tanggal (start_date, end_date) atau bulan (month) bila tersedia.
+     */
+    private function applyDateFilter($query, Request $request)
+    {
+        $startDate = trim((string) $request->query('start_date', ''));
+        $endDate   = trim((string) $request->query('end_date', ''));
+        $month     = trim((string) $request->query('month', ''));
+
+        if ($startDate !== '' && $endDate !== '') {
+            if ($startDate > $endDate) {
+                [$startDate, $endDate] = [$endDate, $startDate];
+            }
+            $query->whereBetween('transaction_date', [$startDate, $endDate]);
+        } elseif ($startDate !== '') {
+            $query->where('transaction_date', '>=', $startDate);
+        } elseif ($endDate !== '') {
+            $query->where('transaction_date', '<=', $endDate);
+        } elseif ($month !== '' && strtoupper($month) !== 'ALL') {
+            $query->where('transaction_date', 'like', $month . '%');
+        }
+
+        return $query;
+    }
+
     public function index(Request $request)
     {
-        $month        = $request->query('month', date('Y-m'));
+        $startDate    = trim((string) $request->query('start_date', ''));
+        $endDate      = trim((string) $request->query('end_date', ''));
+        $month        = trim((string) $request->query('month', ''));
         $allowedSizes = [10, 20, 50];
         $perPage      = (int) $request->query('per_page', 10);
         if (!in_array($perPage, $allowedSizes, true)) {
@@ -65,41 +92,58 @@ class CashflowController extends Controller
         $typeFilter   = strtoupper(trim((string) $request->query('type', 'ALL')));
         $sourceFilter = strtoupper(trim((string) $request->query('source', 'ALL')));
 
-        // Ambil seluruh catatan pada bulan terkait untuk menghitung ringkasan saldo riil bulan ini
-        $allMonthRecords = Cashflow::where('transaction_date', 'like', $month . '%')
+        // Ambil seluruh catatan sesuai rentang tanggal/bulan (atau semua data jika tanpa filter)
+        $summaryQuery = Cashflow::query();
+        $this->applyDateFilter($summaryQuery, $request);
+
+        $allScopedRecords = $summaryQuery
             ->orderByDesc('transaction_date')
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->get();
 
-        $in      = (float) $allMonthRecords->where('type', 'IN')->sum('amount');
-        $out     = (float) $allMonthRecords->where('type', 'OUT')->sum('amount');
+        $in      = (float) $allScopedRecords->where('type', 'IN')->sum('amount');
+        $out     = (float) $allScopedRecords->where('type', 'OUT')->sum('amount');
         $balance = $in - $out;
 
-        $cashBalance = (float) $allMonthRecords->sum(function ($r) {
+        $cashBalance = (float) $allScopedRecords->sum(function ($r) {
             if ($this->detectSource($r) !== 'CASH') return 0;
             return $r->type === 'IN' ? (float) $r->amount : -((float) $r->amount);
         });
 
-        $bankBalance = (float) $allMonthRecords->sum(function ($r) {
+        $bankBalance = (float) $allScopedRecords->sum(function ($r) {
             if ($this->detectSource($r) !== 'REKENING') return 0;
             return $r->type === 'IN' ? (float) $r->amount : -((float) $r->amount);
         });
 
-        // Hitung Dana CSR terkumpul & tersalurkan pada bulan terpilih
-        try {
-            $monthStart = Carbon::createFromFormat('Y-m', $month)->startOfMonth()->toDateTimeString();
-            $monthEnd   = Carbon::createFromFormat('Y-m', $month)->endOfMonth()->toDateTimeString();
-        } catch (\Exception $e) {
-            $monthStart = Carbon::now()->startOfMonth()->toDateTimeString();
-            $monthEnd   = Carbon::now()->endOfMonth()->toDateTimeString();
+        // Hitung Dana CSR terkumpul pada rentang aktif (atau kumulatif jika tanpa filter tanggal/bulan)
+        $orderQuery = Order::where('status', 'success');
+        if ($startDate !== '' || $endDate !== '') {
+            if ($startDate !== '' && $endDate !== '') {
+                if ($startDate > $endDate) {
+                    [$startDate, $endDate] = [$endDate, $startDate];
+                }
+                $fromDt = Carbon::parse($startDate)->startOfDay()->toDateTimeString();
+                $toDt   = Carbon::parse($endDate)->endOfDay()->toDateTimeString();
+                $orderQuery->whereBetween('created_at', [$fromDt, $toDt]);
+            } elseif ($startDate !== '') {
+                $orderQuery->where('created_at', '>=', Carbon::parse($startDate)->startOfDay()->toDateTimeString());
+            } else {
+                $orderQuery->where('created_at', '<=', Carbon::parse($endDate)->endOfDay()->toDateTimeString());
+            }
+        } elseif ($month !== '' && strtoupper($month) !== 'ALL') {
+            try {
+                $monthStart = Carbon::createFromFormat('Y-m', $month)->startOfMonth()->toDateTimeString();
+                $monthEnd   = Carbon::createFromFormat('Y-m', $month)->endOfMonth()->toDateTimeString();
+                $orderQuery->whereBetween('created_at', [$monthStart, $monthEnd]);
+            } catch (\Exception $e) {
+                // Abaikan jika format bulan tidak valid
+            }
         }
 
-        $csrCollected = round((float) Order::where('status', 'success')
-            ->whereBetween('created_at', [$monthStart, $monthEnd])
-            ->sum('csr_amount'), 2);
+        $csrCollected = round((float) $orderQuery->sum('csr_amount'), 2);
 
-        $csrDisbursed = round((float) $allMonthRecords
+        $csrDisbursed = round((float) $allScopedRecords
             ->where('type', 'OUT')
             ->filter(function ($r) {
                 return strtolower(trim((string) ($r->category ?? ''))) === 'dana csr';
@@ -114,8 +158,10 @@ class CashflowController extends Controller
         $csrRemaining = max(0, round($totalCsrCollectedAll - $totalCsrDisbursedAll, 2));
 
         // Query terurut descending berdasarkan tanggal masuk terbaru paling atas
-        $query = Cashflow::where('transaction_date', 'like', $month . '%')
-            ->orderByDesc('transaction_date')
+        $query = Cashflow::query();
+        $this->applyDateFilter($query, $request);
+
+        $query->orderByDesc('transaction_date')
             ->orderByDesc('created_at')
             ->orderByDesc('id');
 

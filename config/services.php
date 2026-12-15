@@ -30,4 +30,10 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    'gemini' => [
+    'api_key'    => env('GEMINI_API_KEY'),
+    'free_model' => env('GEMINI_FREE_MODEL', 'gemini-4-hydrogen'),
+    ],
+
+
 ];

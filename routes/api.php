@@ -37,6 +37,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Analitik
     Route::get('/analytics/dashboard', 'AnalyticsController@dashboard');
+     Route::post('/analytics/ai-analysis', 'AnalyticsController@aiAnalysis');
 
     // Cashflow
     Route::get('/cashflows', 'CashflowController@index');
