@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Throwable;
 
@@ -124,7 +123,7 @@ class AnalyticsAiAdvisorService
         try {
             $endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent?key=' . $apiKey;
 
-            $response = Http::timeout(30)->post($endpoint, [
+            $payload = [
                 'systemInstruction' => [
                     'parts' => [
                         ['text' => $systemInstruction],
@@ -143,25 +142,29 @@ class AnalyticsAiAdvisorService
                     'responseMimeType' => 'application/json',
                     'responseSchema'   => $responseSchema,
                 ],
-            ]);
+            ];
 
-            if ($response->status() === 429) {
+            $httpRes     = $this->postJson($endpoint, $payload, 12);
+            $statusCode  = $httpRes['status'];
+            $decodedBody = $httpRes['body'];
+
+            if ($statusCode === 429) {
                 $fallback = $this->buildFallbackAnalysis(
                     $dashboardPayload,
                     $days,
                     $year,
                     'Batas kuota gratis per menit/hari tercapai — menampilkan analisis cadangan dari data aktual.'
                 );
-                Cache::put($cacheKey, $fallback, now()->addMinutes(30));
+                Cache::put($cacheKey, $fallback, now()->addMinutes(3));
                 return $fallback;
             }
 
-            if (!$response->successful()) {
-                $msg = data_get($response->json(), 'error.message', 'Gagal menghubungi Gemini API.');
+            if ($statusCode < 200 || $statusCode >= 300) {
+                $msg = data_get($decodedBody, 'error.message', 'Gagal menghubungi Gemini API (HTTP ' . $statusCode . ').');
                 throw new RuntimeException($msg);
             }
 
-            $rawText = data_get($response->json(), 'candidates.0.content.parts.0.text');
+            $rawText = data_get($decodedBody, 'candidates.0.content.parts.0.text');
             if (!is_string($rawText) || trim($rawText) === '') {
                 throw new RuntimeException('Respons AI kosong.');
             }
@@ -220,9 +223,44 @@ class AnalyticsAiAdvisorService
                 $year,
                 'Mode cadangan aktif (' . $e->getMessage() . '). Analisis tetap dihitung langsung dari data Anda.'
             );
-            Cache::put($cacheKey, $fallback, now()->addMinutes(15));
+            Cache::put($cacheKey, $fallback, now()->addMinutes(2));
             return $fallback;
         }
+    }
+
+    private function postJson($url, array $payload, $timeout = 12)
+    {
+        $ch = curl_init($url);
+        $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE);
+
+        curl_setopt_array($ch, [
+            CURLOPT_POST           => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => [
+                'Content-Type: application/json',
+                'Accept: application/json',
+            ],
+            CURLOPT_POSTFIELDS     => $jsonPayload,
+            CURLOPT_TIMEOUT        => (int) $timeout,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
+        ]);
+
+        $rawBody = curl_exec($ch);
+        $curlErr = curl_error($ch);
+        $status  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($rawBody === false) {
+            throw new RuntimeException('Koneksi ke Gemini API gagal: ' . $curlErr);
+        }
+
+        $decoded = json_decode($rawBody, true);
+
+        return [
+            'status' => $status,
+            'body'   => is_array($decoded) ? $decoded : [],
+        ];
     }
 
     private function buildFallbackAnalysis($payload, $days, $year, $notice)
