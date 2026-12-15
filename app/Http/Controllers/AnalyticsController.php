@@ -50,8 +50,8 @@ class AnalyticsController extends Controller
         };
 
         // Ekspresi penjualan bersih setelah dipotong tax (Pola A marketplace sudah tax = 0)
-        $cleanOrderSalesExpr = 'GREATEST(total_bill - tax, 0)';
-        $cleanOrderProfitExpr = "GREATEST(total_bill - tax, 0) - total_cost";
+        $cleanOrderSalesExpr  = 'GREATEST(total_bill - tax, 0)';
+        $cleanOrderProfitExpr = 'GREATEST(total_bill - tax, 0) - total_cost';
 
         // 1. Ringkasan Hari Ini (Agregasi SQL langsung)
         $todayStats = Order::where('status', 'success')
@@ -113,7 +113,7 @@ class AnalyticsController extends Controller
             ->get()
             ->keyBy('date');
 
-        $dailyTrend = [];
+        $dailyTrend  = [];
         $periodRange = CarbonPeriod::create($startDate->toDateString(), $now->toDateString());
         foreach ($periodRange as $dateObj) {
             $dStr = $dateObj->format('Y-m-d');
@@ -159,7 +159,7 @@ class AnalyticsController extends Controller
 
         $monthlyTrend = [];
         for ($m = 1; $m <= 12; $m++) {
-            $mRow = $rawMonthly->get($m);
+            $mRow       = $rawMonthly->get($m);
             $mNetSales  = $mRow ? (float) $mRow->net_sales : 0.0;
             $mTotalCost = $mRow ? (float) $mRow->total_cost : 0.0;
             $mNetProfit = $mRow ? (float) $mRow->net_profit : 0.0;
@@ -266,9 +266,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'name'    => isset($row->name) ? (string) $row->name : 'Bahan Dijual',
-                    'qty'     => (float) (isset($row->qty) ? $row->qty : 0),
-                    'revenue' => (float) (isset($row->revenue) ? $row->revenue : 0),
+                    'name'    => isset($row->name) ? (string)$row->name : 'Bahan Dijual',
+                    'qty'     => (float) (isset($row->qty) ?$row->qty : 0),
+                    'revenue' => (float) (isset($row->revenue) ?$row->revenue : 0),
                 ];
             })
             ->values()
@@ -288,9 +288,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'payment_method' => isset($row->payment_method) ? (string) $row->payment_method : 'CASH',
-                    'count'          => (int) (isset($row->count) ? $row->count : 0),
-                    'total'          => (float) (isset($row->total) ? $row->total : 0),
+                    'payment_method' => isset($row->payment_method) ? (string)$row->payment_method : 'CASH',
+                    'count'          => (int) (isset($row->count) ?$row->count : 0),
+                    'total'          => (float) (isset($row->total) ?$row->total : 0),
                 ];
             })
             ->values()
@@ -310,9 +310,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'platform' => isset($row->platform) ? (string) $row->platform : 'Offline Store',
-                    'count'    => (int) (isset($row->count) ? $row->count : 0),
-                    'total'    => (float) (isset($row->total) ? $row->total : 0),
+                    'platform' => isset($row->platform) ? (string)$row->platform : 'Offline Store',
+                    'count'    => (int) (isset($row->count) ?$row->count : 0),
+                    'total'    => (float) (isset($row->total) ?$row->total : 0),
                 ];
             })
             ->values()
@@ -332,9 +332,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'hour'  => (int) (isset($row->hour) ? $row->hour : 0),
-                    'count' => (int) (isset($row->count) ? $row->count : 0),
-                    'total' => (float) (isset($row->total) ? $row->total : 0),
+                    'hour'  => (int) (isset($row->hour) ?$row->hour : 0),
+                    'count' => (int) (isset($row->count) ?$row->count : 0),
+                    'total' => (float) (isset($row->total) ?$row->total : 0),
                 ];
             })
             ->values()
@@ -372,55 +372,136 @@ class AnalyticsController extends Controller
             ->all();
 
         // 9. Valuasi Stok Saat Ini (Berbasis HPP / cost_price)
-        $rawMaterialsAll = RawMaterial::select('id', 'name', 'stock', 'cost_price')->get();
-        $rawMaterialValuation = $rawMaterialsAll->sum(function ($rm) {
-            $stock = isset($rm->stock) ? (float) $rm->stock : 0.0;
-            $cost  = isset($rm->cost_price) ? (float) $rm->cost_price : 0.0;
-            return max(0.0, $stock) * max(0.0, $cost);
+        $rawMaterialsAll      = RawMaterial::select('id', 'name', 'stock', 'cost_price')->get();
+        $rawMaterialValuation =$rawMaterialsAll->sum(function ($rm) {$stock = isset($rm->stock) ? (float)$rm->stock : 0.0;
+            $cost  = isset($rm->cost_price) ? (float)$rm->cost_price : 0.0;
+            return max(0.0, $stock) * max(0.0,$cost);
         });
 
         $nonRecipeProductsAll = Product::select('id', 'title', 'product_type', 'stock', 'cost_price')->get()
-            ->filter(function ($prod) {
-                $pType = strtolower(trim((string) (isset($prod->product_type) ? $prod->product_type : 'retail')));
-                return !in_array($pType, ['resep', 'recipe'], true) && $prod->stock !== null;
+            ->filter(function ($prod) {$pType = strtolower(trim((string) (isset($prod->product_type) ?$prod->product_type : 'retail')));
+                return !in_array($pType, ['resep', 'recipe'], true) &&$prod->stock !== null;
             });
 
-        $nonRecipeProductValuation = $nonRecipeProductsAll->sum(function ($prod) {
-            $stock = isset($prod->stock) ? (float) $prod->stock : 0.0;
-            $cost  = isset($prod->cost_price) ? (float) $prod->cost_price : 0.0;
-            return max(0.0, $stock) * max(0.0, $cost);
+        $nonRecipeProductValuation =$nonRecipeProductsAll->sum(function ($prod) {$stock = isset($prod->stock) ? (float)$prod->stock : 0.0;
+            $cost  = isset($prod->cost_price) ? (float)$prod->cost_price : 0.0;
+            return max(0.0, $stock) * max(0.0,$cost);
         });
 
-        $totalInventoryValuation = $rawMaterialValuation + $nonRecipeProductValuation;
+        $totalInventoryValuation = $rawMaterialValuation +$nonRecipeProductValuation;
 
-        $payload = $sanitizeUtf8([
+        // 10. Ringkasan Per Kuartal (Q1 - Q4), Proyeksi Bulan Depan & Rasio Pertumbuhan Usaha
+        $quarterDefs = [
+            ['quarter' => 'Q1', 'months_label' => 'Jan–Mar', 'months' => [1, 2, 3]],
+            ['quarter' => 'Q2', 'months_label' => 'Apr–Jun', 'months' => [4, 5, 6]],
+            ['quarter' => 'Q3', 'months_label' => 'Jul–Sep', 'months' => [7, 8, 9]],
+            ['quarter' => 'Q4', 'months_label' => 'Okt–Des', 'months' => [10, 11, 12]],
+        ];
+
+        $monthlyByNum = collect($monthlyTrend)->keyBy('month');$rawQuarters  = [];
+
+        foreach ($quarterDefs as $qDef) {$qNetSales     = 0.0;
+            $qTotalCost    = 0.0;
+            $qNetProfit    = 0.0;
+            $qTransactions = 0;
+
+            foreach ($qDef['months'] as $mNum) {$mItem = $monthlyByNum->get($mNum);
+                if ($mItem) {
+                    $qNetSales     += (float) ($mItem['net_sales'] ?? 0);
+                    $qTotalCost    += (float) ($mItem['total_cost'] ?? 0);
+                    $qNetProfit    += (float) ($mItem['net_profit'] ?? 0);
+                    $qTransactions += (int) ($mItem['transactions'] ?? 0);
+                }
+            }
+
+            $qMargin =$qNetSales > 0.0 ? round(($qNetProfit / $qNetSales) * 100, 1) : 0.0;
+
+            $rawQuarters[] = [
+                'quarter'      => $qDef['quarter'],
+                'months_label' => $qDef['months_label'],
+                'net_sales'    => round($qNetSales, 2),
+                'total_cost'   => round($qTotalCost, 2),
+                'net_profit'   => round($qNetProfit, 2),
+                'transactions' =>$qTransactions,
+                'margin'       => $qMargin,
+                'has_activity' => ($qTransactions > 0 || abs($qNetSales) > 0 || abs($qTotalCost) > 0 || abs($qNetProfit) > 0),
+            ];
+        }
+
+        $quarterlySummary = [];
+        foreach ($rawQuarters as$idx => $qRow) {$qoqPercent = null;
+            if ($idx > 0) {$prevProfit = (float) $rawQuarters[$idx - 1]['net_profit'];
+                if (abs($prevProfit) > 0.0) {
+                    $qoqPercent = round((($qRow['net_profit'] - $prevProfit) / abs($prevProfit)) * 100, 1);
+                }
+            }
+            $qRow['qoq_percent'] =$qoqPercent;
+            $quarterlySummary[]  =$qRow;
+        }
+
+        $activeQuarters = array_values(array_filter($quarterlySummary, function ($q) {
+            return !empty($q['has_activity']);
+        }));
+        $currentQ = !empty($activeQuarters)
+            ? $activeQuarters[count($activeQuarters) - 1]
+            : $quarterlySummary[count($quarterlySummary) - 1];
+
+        $avgMonthlyProfit = (int) round(((float)$currentQ['net_profit']) / 3);
+        $qoqFactor        =$currentQ['qoq_percent'] !== null
+            ? max(-50.0, min(50.0, (float) $currentQ['qoq_percent']))
+            : 0.0;
+        $estimatedNextMonthProfit = (int) round($avgMonthlyProfit * (1 + ($qoqFactor / 100) * 0.25));
+
+        $hppToSalesRatio   =$netSales > 0.0 ? round(($totalHpp / $netSales) * 100, 1) : 0.0;
+        $stockToSalesRatio =$netSales > 0.0 ? round(($totalInventoryValuation / $netSales), 2) : 0.0;
+        $avgTransaction    =$transactionCount > 0 ? round($totalBillPeriod / $transactionCount) : 0;
+        $todayAvgBasket    =$todayCount > 0 ? round($todayRevenue / $todayCount) : 0;
+        $aovDiffPercent    = $avgTransaction > 0 ? round((($todayAvgBasket - $avgTransaction) /$avgTransaction) * 100, 1) : 0.0;
+
+        $growthMetrics = [
+            'quarterly_summary' => $quarterlySummary,
+            'quarter_forecast'  => [
+                'reference_quarter'           => $currentQ['quarter'],
+                'avg_monthly_profit'          => $avgMonthlyProfit,
+                'estimated_next_month_profit' => $estimatedNextMonthProfit,
+                'qoq_percent'                 => $currentQ['qoq_percent'],
+            ],
+            'ratios' => [
+                'hpp_to_sales_percent' => $hppToSalesRatio,
+                'stock_to_sales_ratio' => $stockToSalesRatio,
+                'aov_diff_percent'     => $aovDiffPercent,
+            ],
+        ];
+
+        $payload =$sanitizeUtf8([
             'today' => [
                 'revenue'    => $todayRevenue,
                 'orders'     => $todayCount,
-                'avg_basket' => $todayCount > 0 ? round($todayRevenue / $todayCount) : 0,
+                'avg_basket' => $todayAvgBasket,
             ],
             'kpi' => [
                 'net_sales'           => $netSales,
                 'net_sales_growth'    => $calcGrowth($netSales, (float) (isset($prevStats->net_sales) ? $prevStats->net_sales : 0)),
-                'transactions'        => $transactionCount,
+                'transactions'        =>$transactionCount,
                 'transactions_growth' => $calcGrowth($transactionCount, (int) (isset($prevStats->transactions) ? $prevStats->transactions : 0)),
-                'hpp'                 => $totalHpp,
+                'hpp'                 =>$totalHpp,
                 'total_discount'      => (float) (isset($periodStats->total_discount) ? $periodStats->total_discount : 0),
                 'total_tax_deduction' => (float) (isset($periodStats->total_tax_deduction) ? $periodStats->total_tax_deduction : 0),
-                'items_sold'          => $itemsSold,
+                'items_sold'          =>$itemsSold,
                 'gross_profit'        => $grossProfit,
                 'profit_growth'       => $calcGrowth($grossProfit, (float) (isset($prevStats->gross_profit) ? $prevStats->gross_profit : 0)),
-                'margin_percent'      => $margin,
-                'avg_transaction'     => $transactionCount > 0 ? round($totalBillPeriod / $transactionCount) : 0,
+                'margin_percent'      =>$margin,
+                'avg_transaction'     => $avgTransaction,
                 'total_bill'          => $totalBillPeriod,
             ],
             'inventory_valuation' => [
                 'total_valuation'              => round($totalInventoryValuation, 2),
                 'raw_material_valuation'       => round($rawMaterialValuation, 2),
-                'raw_material_count'           => $rawMaterialsAll->count(),
+                'raw_material_count'           =>$rawMaterialsAll->count(),
                 'non_recipe_product_valuation' => round($nonRecipeProductValuation, 2),
-                'non_recipe_product_count'     => $nonRecipeProductsAll->count(),
+                'non_recipe_product_count'     =>$nonRecipeProductsAll->count(),
             ],
+            'growth_metrics'      => $growthMetrics,
             'selected_year'       => $selectedYear,
             'available_years'     => $availableYears,
             'daily_trend'         => $dailyTrend,
