@@ -23,7 +23,7 @@ class ProductController extends Controller
             public_path('storage'),
         ];
 
-        $normalized = array();
+        $normalized = [];
         foreach ($dirs as $d) {
             $normalized[] = rtrim($d, '/\\');
         }
@@ -97,6 +97,89 @@ class ProductController extends Controller
                 @chmod($target, 0644);
             }
         }
+    }
+
+    /**
+     * Otomasi resize & kompresi gambar saat upload agar ukuran file ringan.
+     * Mengembalikan relative path (misal: products/product_xxx.jpg) atau null jika gagal.
+     */
+    private function processAndStoreCover($file)
+    {
+        if (!$file || !$file->isValid()) {
+            return null;
+        }
+
+        $maxWidth = 800;
+        $quality  = 78;
+
+        $targetDir = storage_path('app/public/products');
+        if (!is_dir($targetDir)) {
+            @mkdir($targetDir, 0755, true);
+        }
+
+        $baseName = 'product_' . time() . '_' . Str::random(4);
+        $realPath = $file->getRealPath();
+
+        if (extension_loaded('gd') && $realPath && is_file($realPath)) {
+            $info = @getimagesize($realPath);
+            if ($info !== false) {
+                [$origW, $origH, $imageType] = $info;
+                $srcImg = null;
+
+                switch ($imageType) {
+                    case IMAGETYPE_JPEG:
+                        $srcImg = @imagecreatefromjpeg($realPath);
+                        break;
+                    case IMAGETYPE_PNG:
+                        $srcImg = @imagecreatefrompng($realPath);
+                        break;
+                    case IMAGETYPE_WEBP:
+                        if (function_exists('imagecreatefromwebp')) {
+                            $srcImg = @imagecreatefromwebp($realPath);
+                        }
+                        break;
+                }
+
+                if ($srcImg) {
+                    $newW = $origW;
+                    $newH = $origH;
+
+                    if ($origW > $maxWidth) {
+                        $newW = $maxWidth;
+                        $newH = (int) round(($origH * $maxWidth) / max(1, $origW));
+                    }
+
+                    $dstImg = imagecreatetruecolor($newW, $newH);
+
+                    $white = imagecolorallocate($dstImg, 255, 255, 255);
+                    imagefilledrectangle($dstImg, 0, 0, $newW, $newH, $white);
+
+                    imagecopyresampled($dstImg, $srcImg, 0, 0, 0, 0, $newW, $newH, $origW, $origH);
+
+                    $filename = $baseName . '.jpg';
+                    $relativePath = 'products/' . $filename;
+                    $fullTargetPath = $targetDir . DIRECTORY_SEPARATOR . $filename;
+
+                    $saved = @imagejpeg($dstImg, $fullTargetPath, $quality);
+
+                    imagedestroy($srcImg);
+                    imagedestroy($dstImg);
+
+                    if ($saved && is_file($fullTargetPath)) {
+                        @chmod($fullTargetPath, 0644);
+                        $this->syncFileToPublicMirrors($relativePath);
+                        return $relativePath;
+                    }
+                }
+            }
+        }
+
+        $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+        $filename = $baseName . '.' . $ext;
+        $relativePath = $file->storeAs('products', $filename, 'public');
+        $this->syncFileToPublicMirrors($relativePath);
+
+        return $relativePath;
     }
 
     private function deleteImageEverywhere($fullUrlOrRelativePath)
@@ -290,7 +373,7 @@ class ProductController extends Controller
             'unit'         => 'required|in:pcs,cup,botol,porsi,box,pack,bowl,plate',
             'price'        => 'required|numeric|min:0',
             'product_type' => 'required|in:retail,resep',
-            'cover'        => 'nullable|image|mimes:jpeg,png,jpg|max:2048',
+            'cover'        => 'nullable|image|mimes:jpeg,png,jpg,webp|max:4096',
         ]);
 
         $sku = $request->sku ? $request->sku : ('SKU-' . strtoupper(Str::random(6)));
@@ -299,11 +382,10 @@ class ProductController extends Controller
         $coverUrl = null;
 
         if ($request->hasFile('cover')) {
-            $file = $request->file('cover');
-            $filename = 'product_' . time() . '_' . Str::random(4) . '.' . $file->getClientOriginalExtension();
-            $newRelativePath = $file->storeAs('products', $filename, 'public');
-            $this->syncFileToPublicMirrors($newRelativePath);
-            $coverUrl = $this->buildStorageUrl($request, $newRelativePath);
+            $newRelativePath = $this->processAndStoreCover($request->file('cover'));
+            if ($newRelativePath) {
+                $coverUrl = $this->buildStorageUrl($request, $newRelativePath);
+            }
         }
 
         try {
@@ -354,7 +436,7 @@ class ProductController extends Controller
             'unit'         => 'required|in:pcs,cup,botol,porsi,box,pack,bowl,plate',
             'price'        => 'required|numeric|min:0',
             'product_type' => 'required|in:retail,resep',
-            'cover'        => 'nullable|image|mimes:jpeg,png,jpg|max:2048',
+            'cover'        => 'nullable|image|mimes:jpeg,png,jpg,webp|max:4096',
             'remove_cover' => 'nullable|boolean',
         ]);
 
@@ -364,12 +446,11 @@ class ProductController extends Controller
         $shouldDeleteOld = false;
 
         if ($request->hasFile('cover')) {
-            $file = $request->file('cover');
-            $filename = 'product_' . time() . '_' . Str::random(4) . '.' . $file->getClientOriginalExtension();
-            $newUploadedRelativePath = $file->storeAs('products', $filename, 'public');
-            $this->syncFileToPublicMirrors($newUploadedRelativePath);
-            $coverUrl = $this->buildStorageUrl($request, $newUploadedRelativePath);
-            $shouldDeleteOld = true;
+            $newUploadedRelativePath = $this->processAndStoreCover($request->file('cover'));
+            if ($newUploadedRelativePath) {
+                $coverUrl = $this->buildStorageUrl($request, $newUploadedRelativePath);
+                $shouldDeleteOld = true;
+            }
         } elseif ($request->boolean('remove_cover')) {
             $coverUrl = null;
             $shouldDeleteOld = true;
@@ -423,7 +504,7 @@ class ProductController extends Controller
         $oldCoverUrl = $product->cover;
 
         DB::transaction(function () use ($product) {
-            ProductRecipe::where('product_id', $product->id)->delete();
+            ProductRecipe::where('product_id', $product->id)->delete(); 
             ProductPricePlatform::where('product_id', $product->id)->delete();
             $product->delete();
         });

@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
+use Illuminate\Support\Facades\Mail;
 
 class OrderCheckoutController extends Controller
 {
@@ -590,14 +591,22 @@ class OrderCheckoutController extends Controller
     {
         $customerName = trim((string) $request->input('customer_name', ''));
         $customerPhone = trim((string) $request->input('customer_phone', ''));
+        $customerEmail = trim((string) $request->input('customer_email', ''));
         $shippingAddress = trim((string) $request->input('shipping_address', ''));
         $notes = trim((string) $request->input('notes', ''));
         $items = $request->input('items', []);
 
-        if ($customerName === '' || $customerPhone === '' || $shippingAddress === '') {
+        if ($customerName === '' || $customerPhone === '' || $customerEmail === '' || $shippingAddress === '') {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Nama, nomor WhatsApp, dan alamat pengiriman wajib diisi.',
+                'message' => 'Nama, nomor WhatsApp, email, dan alamat pengiriman wajib diisi.',
+            ], 422);
+        }
+
+        if (!filter_var($customerEmail, FILTER_VALIDATE_EMAIL)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Format email pelanggan tidak valid.',
             ], 422);
         }
 
@@ -627,6 +636,7 @@ class OrderCheckoutController extends Controller
                 $request,
                 $customerName,
                 $customerPhone,
+                $customerEmail,
                 $shippingAddress,
                 $shippingCost,
                 $notes,
@@ -784,6 +794,9 @@ class OrderCheckoutController extends Controller
                     'order_status' => 'new',
                 ];
 
+                if (Schema::hasColumn('ecommerce_orders', 'customer_email')) {
+                    $orderInsert['customer_email'] = $customerEmail;
+                }
                 if (Schema::hasColumn('ecommerce_orders', 'tax_amount')) {
                     $orderInsert['tax_amount'] = $calc['tax'];
                 }
@@ -821,11 +834,61 @@ class OrderCheckoutController extends Controller
 
             $this->clearInventoryCache();
 
+            $createdOrder = $result['order'];
+            $createdItems = $result['items'];
+            $ecommerceUrl = rtrim((string) config('app.ecommerce_url', 'https://indorobotika.com'), '/');
+            $trackingUrl = $ecommerceUrl . '/tracking/' . urlencode((string) $createdOrder->order_code);
+            $targetEmail = $customerEmail !== ''
+                ? $customerEmail
+                : (string) ($createdOrder->customer_email ?? '');
+
+            $emailSent = false;
+            if ($targetEmail !== '') {
+                $bodyLines = [
+                    "Halo {$createdOrder->customer_name},",
+                    "",
+                    "Pesanan Anda telah berhasil dibuat dengan detail berikut:",
+                    "Kode Order : {$createdOrder->order_code}",
+                    "Total Bayar: Rp " . number_format((float) $createdOrder->total_amount, 0, ',', '.'),
+                    "Link Tracking Order: {$trackingUrl}",
+                ];
+
+                if (!empty($createdItems)) {
+                    $bodyLines[] = "";
+                    $bodyLines[] = "Detail Item:";
+                    foreach ($createdItems as $pi) {
+                        $title = $pi['title_snapshot'] ?? 'Item';
+                        $qty = $pi['qty'] ?? 0;
+                        $unit = $pi['unit_snapshot'] ?? '';
+                        $bodyLines[] = "- {$title} ({$qty} {$unit})";
+                    }
+                }
+
+                $bodyLines[] = "";
+                $bodyLines[] = "Simpan kode order dan link di atas untuk memantau status pesanan Anda.";
+
+                try {
+                    Mail::raw(implode("\n", $bodyLines), function ($message) use ($targetEmail, $createdOrder) {
+                        $message->to($targetEmail)
+                            ->subject("Kode Order & Tracking Pesanan #{$createdOrder->order_code}");
+                    });
+                    $emailSent = true;
+                } catch (Throwable $mailError) {
+                    Log::error('Gagal mengirim email tracking order', [
+                        'order_code' => $createdOrder->order_code,
+                        'email' => $targetEmail,
+                        'error' => $mailError->getMessage(),
+                    ]);
+                }
+            }
+
             return response()->json([
                 'status' => 'success',
                 'message' => 'Pesanan berhasil dibuat.',
-                'data' => $result['order'],
-                'whatsapp_url' => $this->buildWhatsappUrl($result['order'], $result['items']),
+                'data' => $createdOrder,
+                'tracking_url' => $trackingUrl,
+                'email_sent' => $emailSent,
+                'whatsapp_url' => $this->buildWhatsappUrl($createdOrder, $createdItems),
             ], 201);
         } catch (Throwable $e) {
             return response()->json(['status' => 'error', 'message' => $e->getMessage()], 400);

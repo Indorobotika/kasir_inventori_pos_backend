@@ -2,6 +2,8 @@
 
 return [
 
+    'ecommerce_url' => env('ECOMMERCE_URL', 'https://indorobotika.com'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Name
