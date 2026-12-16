@@ -865,195 +865,287 @@ class AdminEcommerceController extends Controller
 
     
 public function updateOrderStatus(Request $request, $id)
-    {
-        $allowedPayment = ['pending_upload', 'waiting_verification', 'paid', 'rejected'];
-        $allowedOrder = ['new', 'confirmed_wa', 'processing', 'shipped', 'completed', 'cancelled'];
+{
+    $allowedPayment = ['pending_upload', 'waiting_verification', 'paid', 'rejected'];
+    $allowedOrder = ['new', 'confirmed_wa', 'processing', 'shipped', 'completed', 'cancelled'];
 
-        $paymentStatus = $request->input('payment_status');
-        $orderStatus = $request->input('order_status');
+    $paymentStatus = $request->input('payment_status');
+    $orderStatus = $request->input('order_status');
 
-        if ($paymentStatus !== null && !in_array($paymentStatus, $allowedPayment, true)) {
+    if ($paymentStatus !== null && !in_array($paymentStatus, $allowedPayment, true)) {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Status pembayaran tidak valid.',
+        ], 422);
+    }
+
+    if ($orderStatus !== null && !in_array($orderStatus, $allowedOrder, true)) {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Status pesanan tidak valid.',
+        ], 422);
+    }
+
+    try {
+        $existingOrder = DB::table('ecommerce_orders')->where('id', (int) $id)->first();
+        if (!$existingOrder) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Status pembayaran tidak valid.',
-            ], 422);
+                'message' => 'Pesanan tidak ditemukan.',
+            ], 404);
         }
 
-        if ($orderStatus !== null && !in_array($orderStatus, $allowedOrder, true)) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Status pesanan tidak valid.',
-            ], 422);
-        }
+        $uploadedReceiptUrl = null;
+        $shouldDeleteOldReceipt = false;
+        $removeReceipt = filter_var($request->input('remove_tracking_receipt', false), FILTER_VALIDATE_BOOLEAN);
 
-        try {
-            $existingOrder = DB::table('ecommerce_orders')->where('id', (int) $id)->first();
-            if (!$existingOrder) {
+        if ($request->hasFile('tracking_receipt')) {
+            $checkReceipt = $this->validateUploadedMedia($request->file('tracking_receipt'), true, 5120);
+            if (!$checkReceipt['ok']) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'Pesanan tidak ditemukan.',
-                ], 404);
+                    'message' => $checkReceipt['message'],
+                ], 422);
             }
 
+            $file = $request->file('tracking_receipt');
+            $filename = 'shipping_receipt_' . time() . '_' . Str::random(6) . '.' . $checkReceipt['ext'];
+            $newRelativePath = $file->storeAs('shipping_receipts', $filename, 'public');
+            $this->syncFileToPublicMirrors($newRelativePath);
+            $uploadedReceiptUrl = $this->buildStorageUrl($request, $newRelativePath);
+            $shouldDeleteOldReceipt = true;
+        } elseif ($removeReceipt) {
             $uploadedReceiptUrl = null;
-            $shouldDeleteOldReceipt = false;
+            $shouldDeleteOldReceipt = true;
+        }
 
-            if ($request->hasFile('tracking_receipt')) {
-                $checkReceipt = $this->validateUploadedMedia($request->file('tracking_receipt'), true, 5120);
-                if (!$checkReceipt['ok']) {
-                    return response()->json([
-                        'status' => 'error',
-                        'message' => $checkReceipt['message'],
-                    ], 422);
-                }
+        $uploadedProofUrl = null;
+        $shouldDeleteOldProof = false;
+        $removeProof = filter_var($request->input('remove_payment_proof', false), FILTER_VALIDATE_BOOLEAN);
 
-                $file = $request->file('tracking_receipt');
-                $filename = 'shipping_receipt_' . time() . '_' . Str::random(6) . '.' . $checkReceipt['ext'];
-                $newRelativePath = $file->storeAs('shipping_receipts', $filename, 'public');
-                $this->syncFileToPublicMirrors($newRelativePath);
-                $uploadedReceiptUrl = $this->buildStorageUrl($request, $newRelativePath);
-                $shouldDeleteOldReceipt = true;
-            } elseif ($request->boolean('remove_tracking_receipt')) {
-                $uploadedReceiptUrl = null;
-                $shouldDeleteOldReceipt = true;
-            }
-
-            $uploadedProofUrl = null;
-            $shouldDeleteOldProof = false;
-
-            if ($request->hasFile('payment_proof')) {
-                $checkProof = $this->validateUploadedMedia($request->file('payment_proof'), true, 5120);
-                if (!$checkProof['ok']) {
-                    return response()->json([
-                        'status' => 'error',
-                        'message' => $checkProof['message'],
-                    ], 422);
-                }
-
-                $proofFile = $request->file('payment_proof');
-                $proofFilename = 'payment_proof_' . time() . '_' . Str::random(6) . '.' . $checkProof['ext'];
-                $newProofRelativePath = $proofFile->storeAs('payment_proofs', $proofFilename, 'public');
-                $this->syncFileToPublicMirrors($newProofRelativePath);
-                $uploadedProofUrl = $this->buildStorageUrl($request, $newProofRelativePath);
-                $shouldDeleteOldProof = true;
-            } elseif ($request->boolean('remove_payment_proof')) {
-                $uploadedProofUrl = null;
-                $shouldDeleteOldProof = true;
-            }
-
-            $updatedOrder = DB::transaction(function () use (
-                $request,
-                $id,
-                $paymentStatus,
-                $orderStatus,
-                $uploadedReceiptUrl,
-                $shouldDeleteOldReceipt,
-                $uploadedProofUrl,
-                $shouldDeleteOldProof
-            ) {
-                $order = DB::table('ecommerce_orders')->where('id', (int) $id)->lockForUpdate()->first();
-                if (!$order) {
-                    return null;
-                }
-
-                $prevOrderStatus = (string) $order->order_status;
-                $prevPaymentStatus = (string) $order->payment_status;
-
-                $nextPaymentStatus = $paymentStatus !== null ? $paymentStatus : $prevPaymentStatus;
-                $nextOrderStatus = $orderStatus !== null ? $orderStatus : $prevOrderStatus;
-
-                // Pembatalan wajib melalui layar kasir pesanan terlebih dahulu agar satu pintu
-                if ($nextOrderStatus === 'cancelled' && $prevOrderStatus !== 'cancelled') {
-                    if (!$this->canCancelEcommerceOrder($order)) {
-                        throw new \RuntimeException('Pembatalan bisa dilakukan setelah dibatalkan di layar kasir pesanan.');
-                    }
-                }
-
-                $updatePayload = [
-                    'payment_status' => $nextPaymentStatus,
-                    'order_status' => $nextOrderStatus,
-                ];
-
-                if (Schema::hasColumn('ecommerce_orders', 'courier_name') && $request->has('courier_name')) {
-                    $courier = trim((string) $request->input('courier_name', ''));
-                    $updatePayload['courier_name'] = $courier !== '' ? $courier : null;
-                }
-
-                if (Schema::hasColumn('ecommerce_orders', 'tracking_number') && $request->has('tracking_number')) {
-                    $resi = strtoupper(trim((string) $request->input('tracking_number', '')));
-                    $updatePayload['tracking_number'] = $resi !== '' ? $resi : null;
-                }
-
-                if (Schema::hasColumn('ecommerce_orders', 'tracking_receipt_url')) {
-                    if ($uploadedReceiptUrl !== null) {
-                        if ($shouldDeleteOldReceipt && !empty($order->tracking_receipt_url) && $order->tracking_receipt_url !== $uploadedReceiptUrl) {
-                            $this->deleteStoredMedia($order->tracking_receipt_url);
-                        }
-                        $updatePayload['tracking_receipt_url'] = $uploadedReceiptUrl;
-                    } elseif ($shouldDeleteOldReceipt) {
-                        if (!empty($order->tracking_receipt_url)) {
-                            $this->deleteStoredMedia($order->tracking_receipt_url);
-                        }
-                        $updatePayload['tracking_receipt_url'] = null;
-                    }
-                }
-
-                if (Schema::hasColumn('ecommerce_orders', 'payment_proof_url')) {
-                    if ($uploadedProofUrl !== null) {
-                        if ($shouldDeleteOldProof && !empty($order->payment_proof_url) && $order->payment_proof_url !== $uploadedProofUrl) {
-                            $this->deleteStoredMedia($order->payment_proof_url);
-                        }
-                        $updatePayload['payment_proof_url'] = $uploadedProofUrl;
-                    } elseif ($shouldDeleteOldProof) {
-                        if (!empty($order->payment_proof_url)) {
-                            $this->deleteStoredMedia($order->payment_proof_url);
-                        }
-                        $updatePayload['payment_proof_url'] = null;
-                    }
-                }
-
-                if (Schema::hasColumn('ecommerce_orders', 'updated_at')) {
-                    $updatePayload['updated_at'] = now();
-                }
-
-                DB::table('ecommerce_orders')
-                    ->where('id', $order->id)
-                    ->update($updatePayload);
-
-                $freshOrder = DB::table('ecommerce_orders')->where('id', $order->id)->first();
-
-                if ($freshOrder && $nextOrderStatus === 'completed') {
-                    $this->syncCompletedOrderToKasirAndCashflow($freshOrder, $nextPaymentStatus);
-                }
-
-                return $freshOrder;
-            });
-
-            if (!$updatedOrder) {
+        if ($request->hasFile('payment_proof')) {
+            $checkProof = $this->validateUploadedMedia($request->file('payment_proof'), true, 5120);
+            if (!$checkProof['ok']) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'Pesanan tidak ditemukan.',
-                ], 404);
+                    'message' => $checkProof['message'],
+                ], 422);
             }
 
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Status pesanan berhasil diperbarui.',
-                'data' => $updatedOrder,
-            ]);
-        } catch (\RuntimeException $e) {
+            $proofFile = $request->file('payment_proof');
+            $proofFilename = 'payment_proof_' . time() . '_' . Str::random(6) . '.' . $checkProof['ext'];
+            $newProofRelativePath = $proofFile->storeAs('payment_proofs', $proofFilename, 'public');
+            $this->syncFileToPublicMirrors($newProofRelativePath);
+            $uploadedProofUrl = $this->buildStorageUrl($request, $newProofRelativePath);
+            $shouldDeleteOldProof = true;
+        } elseif ($removeProof) {
+            $uploadedProofUrl = null;
+            $shouldDeleteOldProof = true;
+        }
+
+        $stockRestored = false;
+
+        $updatedOrder = DB::transaction(function () use (
+            $request,
+            $id,
+            $paymentStatus,
+            $orderStatus,
+            $uploadedReceiptUrl,
+            $shouldDeleteOldReceipt,
+            $uploadedProofUrl,
+            $shouldDeleteOldProof,
+            &$stockRestored
+        ) {
+            $order = DB::table('ecommerce_orders')->where('id', (int) $id)->lockForUpdate()->first();
+            if (!$order) {
+                return null;
+            }
+
+            $prevOrderStatus = strtolower(trim((string) $order->order_status));
+            $prevPaymentStatus = strtolower(trim((string) $order->payment_status));
+
+            $nextPaymentStatus = $paymentStatus !== null ? $paymentStatus : $prevPaymentStatus;
+            $nextOrderStatus = $orderStatus !== null ? $orderStatus : $prevOrderStatus;
+
+            $isCancellingNow = ($nextOrderStatus === 'cancelled' && $prevOrderStatus !== 'cancelled');
+
+            if ($isCancellingNow) {
+                // Jika status sebelumnya sudah 'completed', wajib dibatalkan di layar kasir terlebih dahulu
+                if ($prevOrderStatus === 'completed' && !$this->canCancelEcommerceOrder($order)) {
+                    throw new \RuntimeException('Pembatalan bisa dilakukan setelah dibatalkan di layar kasir pesanan.');
+                }
+
+                // Jika status sebelumnya bukan 'completed', kembalikan stok sesuai logika kasir
+                if ($prevOrderStatus !== 'completed') {
+                    $this->restoreEcommerceOrderStock($order);
+                    $stockRestored = true;
+                }
+            }
+
+            $updatePayload = [
+                'payment_status' => $nextPaymentStatus,
+                'order_status' => $nextOrderStatus,
+            ];
+
+            if (Schema::hasColumn('ecommerce_orders', 'courier_name') && $request->has('courier_name')) {
+                $courier = trim((string) $request->input('courier_name', ''));
+                $updatePayload['courier_name'] = $courier !== '' ? $courier : null;
+            }
+
+            if (Schema::hasColumn('ecommerce_orders', 'tracking_number') && $request->has('tracking_number')) {
+                $resi = strtoupper(trim((string) $request->input('tracking_number', '')));
+                $updatePayload['tracking_number'] = $resi !== '' ? $resi : null;
+            }
+
+            if (Schema::hasColumn('ecommerce_orders', 'tracking_receipt_url')) {
+                if ($uploadedReceiptUrl !== null) {
+                    if ($shouldDeleteOldReceipt && !empty($order->tracking_receipt_url) && $order->tracking_receipt_url !== $uploadedReceiptUrl) {
+                        $this->deleteStoredMedia($order->tracking_receipt_url);
+                    }
+                    $updatePayload['tracking_receipt_url'] = $uploadedReceiptUrl;
+                } elseif ($shouldDeleteOldReceipt) {
+                    if (!empty($order->tracking_receipt_url)) {
+                        $this->deleteStoredMedia($order->tracking_receipt_url);
+                    }
+                    $updatePayload['tracking_receipt_url'] = null;
+                }
+            }
+
+            if (Schema::hasColumn('ecommerce_orders', 'payment_proof_url')) {
+                if ($uploadedProofUrl !== null) {
+                    if ($shouldDeleteOldProof && !empty($order->payment_proof_url) && $order->payment_proof_url !== $uploadedProofUrl) {
+                        $this->deleteStoredMedia($order->payment_proof_url);
+                    }
+                    $updatePayload['payment_proof_url'] = $uploadedProofUrl;
+                } elseif ($shouldDeleteOldProof) {
+                    if (!empty($order->payment_proof_url)) {
+                        $this->deleteStoredMedia($order->payment_proof_url);
+                    }
+                    $updatePayload['payment_proof_url'] = null;
+                }
+            }
+
+            if (Schema::hasColumn('ecommerce_orders', 'updated_at')) {
+                $updatePayload['updated_at'] = now();
+            }
+
+            DB::table('ecommerce_orders')
+                ->where('id', $order->id)
+                ->update($updatePayload);
+
+            $freshOrder = DB::table('ecommerce_orders')->where('id', $order->id)->first();
+
+            if ($freshOrder && $nextOrderStatus === 'completed') {
+                $this->syncCompletedOrderToKasirAndCashflow($freshOrder, $nextPaymentStatus);
+            }
+
+            return $freshOrder;
+        });
+
+        if (!$updatedOrder) {
             return response()->json([
                 'status' => 'error',
-                'code' => 'KASIR_CANCEL_REQUIRED',
-                'message' => $e->getMessage(),
-            ], 422);
-        } catch (Throwable $e) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Gagal memperbarui status pesanan: ' . $e->getMessage(),
-            ], 500);
+                'message' => 'Pesanan tidak ditemukan.',
+            ], 404);
+        }
+
+        if ($stockRestored && method_exists($this, 'clearInventoryCache')) {
+            $this->clearInventoryCache();
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $stockRestored
+                ? 'Status pesanan diperbarui ke dibatalkan dan stok berhasil dikembalikan.'
+                : 'Status pesanan berhasil diperbarui.',
+            'data' => $updatedOrder,
+        ]);
+    } catch (\RuntimeException $e) {
+        return response()->json([
+            'status' => 'error',
+            'code' => 'KASIR_CANCEL_REQUIRED',
+            'message' => $e->getMessage(),
+        ], 422);
+    } catch (\Throwable $e) {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Gagal memperbarui status pesanan: ' . $e->getMessage(),
+        ], 500);
+    }
+}
+
+private function restoreEcommerceOrderStock($order)
+{
+    $items = DB::table('ecommerce_order_items')
+        ->where('ecommerce_order_id', $order->id)
+        ->get();
+
+    $hasRmCol = Schema::hasColumn('ecommerce_order_items', 'raw_material_id');
+
+    foreach ($items as $item) {
+        $qty = (float) ($item->qty ?? 0);
+        if ($qty <= 0) {
+            continue;
+        }
+
+        $rmId = $hasRmCol ? (int) ($item->raw_material_id ?? 0) : 0;
+        $productId = (int) ($item->product_id ?? 0);
+        $type = strtolower(trim((string) ($item->product_type_snapshot ?? 'retail')));
+        $sku = strtoupper(trim((string) ($item->sku_snapshot ?? '')));
+
+        if ($rmId > 0 || strpos($sku, 'RM-') === 0) {
+            $targetRmId = $rmId > 0 ? $rmId : (int) preg_replace('/\D/', '', substr($sku, 3));
+            if ($targetRmId > 0) {
+                $rmRow = DB::table('raw_materials')
+                    ->where('id', $targetRmId)
+                    ->lockForUpdate()
+                    ->first();
+                if ($rmRow) {
+                    DB::table('raw_materials')
+                        ->where('id', $rmRow->id)
+                        ->update(['stock' => DB::raw('COALESCE(stock, 0) + ' . $qty)]);
+                }
+            }
+            continue;
+        }
+
+        if ($productId <= 0) {
+            continue;
+        }
+
+        if ($type === 'resep' || $type === 'recipe') {
+            $recipes = DB::table('product_recipes')
+                ->where('product_id', $productId)
+                ->get();
+
+            foreach ($recipes as $rec) {
+                $recRmId = (int) ($rec->raw_material_id ?? 0);
+                $restoreQty = (float) ($rec->qty_needed ?? 0) * $qty;
+                if ($restoreQty > 0 && $recRmId > 0) {
+                    $rmRow = DB::table('raw_materials')
+                        ->where('id', $recRmId)
+                        ->lockForUpdate()
+                        ->first();
+                    if ($rmRow) {
+                        DB::table('raw_materials')
+                            ->where('id', $rmRow->id)
+                            ->update(['stock' => DB::raw('COALESCE(stock, 0) + ' . $restoreQty)]);
+                    }
+                }
+            }
+        } else {
+            $prodRow = DB::table('products')
+                ->where('id', $productId)
+                ->lockForUpdate()
+                ->first();
+            if ($prodRow) {
+                DB::table('products')
+                    ->where('id', $prodRow->id)
+                    ->update(['stock' => DB::raw('COALESCE(stock, 0) + ' . $qty)]);
+            }
         }
     }
+}
     
 
     protected function normalizeKasirPaymentMethod($rawMethod): string
