@@ -3,11 +3,6 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
-<<<<<<< HEAD
-=======
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
->>>>>>> 620c970 (perbaikan ai fitur)
 use RuntimeException;
 use Throwable;
 
@@ -20,23 +15,14 @@ class AnalyticsAiAdvisorService
         $year         = max(2000, (int) $year);
         $forceRefresh = (bool) $forceRefresh;
 
-        $apiKey       = config('services.gemini.api_key');
-        $primaryModel = config('services.gemini.free_model', 'gemini-4-hydrogen');
-
-        // Daftar model berurutan: model utama dari config dulu, lalu fallback otomatis
-        $candidateModels = array_values(array_unique(array_filter([
-            $primaryModel,
-            'gemini-2.5-flash',
-            'gemini-2.5-flash-lite',
-            'gemini-2.0-flash',
-        ])));
+        $apiKey = config('services.gemini.api_key');
+        $model  = config('services.gemini.free_model', 'gemini-4-hydrogen');
 
         $dataHash = md5(json_encode([
             'days'                => $days,
             'year'                => $year,
             'kpi'                 => isset($dashboardPayload['kpi']) ? $dashboardPayload['kpi'] : [],
             'growth_metrics'      => isset($dashboardPayload['growth_metrics']) ? $dashboardPayload['growth_metrics'] : [],
-            'yearly_trend'        => isset($dashboardPayload['yearly_trend']) ? $dashboardPayload['yearly_trend'] : [],
             'inventory_valuation' => isset($dashboardPayload['inventory_valuation']) ? $dashboardPayload['inventory_valuation'] : [],
             'top_products'        => array_slice(isset($dashboardPayload['top_products']) ? $dashboardPayload['top_products'] : [], 0, 8),
             'category_share'      => isset($dashboardPayload['category_share']) ? $dashboardPayload['category_share'] : [],
@@ -47,7 +33,7 @@ class AnalyticsAiAdvisorService
             'low_retail_products' => isset($dashboardPayload['low_retail_products']) ? $dashboardPayload['low_retail_products'] : [],
         ]));
 
-        $cacheKey = 'analytics_free_ai_v2_' . $primaryModel . '_' . $days . '_' . $year . '_' . $dataHash;
+        $cacheKey = 'analytics_free_ai_v1_' . $model . '_' . $days . '_' . $year . '_' . $dataHash;
 
         if ($forceRefresh) {
             Cache::forget($cacheKey);
@@ -76,7 +62,6 @@ class AnalyticsAiAdvisorService
             'hari_ini'            => isset($dashboardPayload['today']) ? $dashboardPayload['today'] : [],
             'kpi'                 => isset($dashboardPayload['kpi']) ? $dashboardPayload['kpi'] : [],
             'growth_metrics'      => isset($dashboardPayload['growth_metrics']) ? $dashboardPayload['growth_metrics'] : [],
-            'yearly_trend'        => isset($dashboardPayload['yearly_trend']) ? $dashboardPayload['yearly_trend'] : [],
             'inventory_valuation' => isset($dashboardPayload['inventory_valuation']) ? $dashboardPayload['inventory_valuation'] : [],
             'top_products'        => array_slice(isset($dashboardPayload['top_products']) ? $dashboardPayload['top_products'] : [], 0, 8),
             'category_share'      => array_slice(isset($dashboardPayload['category_share']) ? $dashboardPayload['category_share'] : [], 0, 6),
@@ -135,34 +120,9 @@ class AnalyticsAiAdvisorService
             ],
         ];
 
-        $requestBody = [
-            'systemInstruction' => [
-                'parts' => [
-                    ['text' => $systemInstruction],
-                ],
-            ],
-            'contents' => [
-                [
-                    'role'  => 'user',
-                    'parts' => [
-                        ['text' => $userPrompt],
-                    ],
-                ],
-            ],
-            'generationConfig' => [
-                'temperature'      => 0.25,
-                'responseMimeType' => 'application/json',
-                'responseSchema'   => $responseSchema,
-            ],
-        ];
-
-        $lastError = 'Gagal menghubungi Gemini API.';
-        $allRateLimited = true;
-
-        foreach ($candidateModels as $model) {
+        try {
             $endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent?key=' . $apiKey;
 
-<<<<<<< HEAD
             $payload = [
                 'systemInstruction' => [
                     'parts' => [
@@ -208,99 +168,36 @@ class AnalyticsAiAdvisorService
             if (!is_string($rawText) || trim($rawText) === '') {
                 throw new RuntimeException('Respons AI kosong.');
             }
-=======
-            // 2 percobaan per model untuk mengatasi spike 503 sesaat
-            for ($attempt = 1; $attempt <= 2; $attempt++) {
-                try {
-                    $response = Http::timeout(15)->post($endpoint, $requestBody);
-                    $status   = $response->status();
 
-                    if ($response->successful()) {
-                        $rawText = data_get($response->json(), 'candidates.0.content.parts.0.text');
-                        if (!is_string($rawText) || trim($rawText) === '') {
-                            throw new RuntimeException('Respons AI kosong.');
-                        }
-
-                        $decoded = $this->decodeJsonSafely($rawText);
-                        if (!is_array($decoded)) {
-                            throw new RuntimeException('Format JSON respons AI tidak valid.');
-                        }
-
-                        $skor = max(0, min(100, (int) (isset($decoded['skor_pertumbuhan']) ? $decoded['skor_pertumbuhan'] : 50)));
-                        $rawHealth = isset($decoded['tingkat_kesehatan']) ? $decoded['tingkat_kesehatan'] : 'Perlu Penajaman';
-                        $kesehatan = in_array($rawHealth, ['Sangat Sehat', 'Perlu Penajaman', 'Kritis'], true)
-                            ? $rawHealth
-                            : 'Perlu Penajaman';
->>>>>>> 620c970 (perbaikan ai fitur)
-
-                        $rekomendasi = [];
-                        $rawRecs = isset($decoded['rekomendasi_utama']) && is_array($decoded['rekomendasi_utama'])
-                            ? $decoded['rekomendasi_utama']
-                            : [];
-
-                        foreach ($rawRecs as $row) {
-                            if (!is_array($row)) {
-                                continue;
-                            }
-                            $rekomendasi[] = [
-                                'judul'         => (string) (isset($row['judul']) ? $row['judul'] : 'Optimasi Bisnis'),
-                                'fokus_area'    => (string) (isset($row['fokus_area']) ? $row['fokus_area'] : 'Margin & HPP'),
-                                'prioritas'     => (string) (isset($row['prioritas']) ? $row['prioritas'] : 'Sedang'),
-                                'bukti_data'    => (string) (isset($row['bukti_data']) ? $row['bukti_data'] : ''),
-                                'langkah_aksi'  => (string) (isset($row['langkah_aksi']) ? $row['langkah_aksi'] : ''),
-                                'target_dampak' => (string) (isset($row['target_dampak']) ? $row['target_dampak'] : ''),
-                            ];
-                        }
-
-                        $result = [
-                            'ringkasan_eksekutif' => (string) (isset($decoded['ringkasan_eksekutif']) ? $decoded['ringkasan_eksekutif'] : ''),
-                            'tingkat_kesehatan'   => $kesehatan,
-                            'skor_pertumbuhan'    => $skor,
-                            'kekuatan_utama'      => array_values(array_map('strval', isset($decoded['kekuatan_utama']) && is_array($decoded['kekuatan_utama']) ? $decoded['kekuatan_utama'] : [])),
-                            'risiko_kebocoran'    => array_values(array_map('strval', isset($decoded['risiko_kebocoran']) && is_array($decoded['risiko_kebocoran']) ? $decoded['risiko_kebocoran'] : [])),
-                            'rekomendasi_utama'   => $rekomendasi,
-                            'fokus_bulan_depan'   => (string) (isset($decoded['fokus_bulan_depan']) ? $decoded['fokus_bulan_depan'] : ''),
-                            'model'               => $model,
-                            'mode_label'          => 'AI Gratis (Gemini API)',
-                            'notice'              => $model !== $primaryModel
-                                ? 'Model utama (' . $primaryModel . ') sedang padat, hasil dihasilkan menggunakan model cadangan ' . $model . '.'
-                                : null,
-                            'generated_at'        => now()->toDateTimeString(),
-                            'from_cache'          => false,
-                        ];
-
-                        Cache::put($cacheKey, $result, now()->addHours(4));
-                        return $result;
-                    }
-
-                    $apiMsg    = data_get($response->json(), 'error.message', 'Gagal menghubungi Gemini API.');
-                    $lastError = $apiMsg ?: ('HTTP ' . $status);
-
-                    if ($status !== 429) {
-                        $allRateLimited = false;
-                    }
-
-                    if (in_array($status, [429, 503], true)) {
-                        Log::warning("AnalyticsAiAdvisor {$model} sibuk (HTTP {$status}, attempt {$attempt}): {$lastError}");
-                        if ($attempt < 2) {
-                            usleep(400000); // jeda 0.4 detik sebelum retry
-                            continue;
-                        }
-                    } else {
-                        // Error non-sementara (404/400/dll), langsung pindah ke model berikutnya
-                        Log::warning("AnalyticsAiAdvisor {$model} gagal (HTTP {$status}): {$lastError}");
-                        break;
-                    }
-                } catch (Throwable $e) {
-                    $allRateLimited = false;
-                    $lastError      = $e->getMessage();
-                    Log::warning("AnalyticsAiAdvisor exception {$model} (attempt {$attempt}): {$lastError}");
-                    if ($attempt < 2) {
-                        usleep(300000);
-                    }
-                }
+            $decoded = json_decode($rawText, true);
+            if (!is_array($decoded)) {
+                throw new RuntimeException('Format JSON respons AI tidak valid.');
             }
-<<<<<<< HEAD
+
+            $skor = max(0, min(100, (int) (isset($decoded['skor_pertumbuhan']) ? $decoded['skor_pertumbuhan'] : 50)));
+            $rawHealth = isset($decoded['tingkat_kesehatan']) ? $decoded['tingkat_kesehatan'] : 'Perlu Penajaman';
+            $kesehatan = in_array($rawHealth, ['Sangat Sehat', 'Perlu Penajaman', 'Kritis'], true)
+                ? $rawHealth
+                : 'Perlu Penajaman';
+
+            $rekomendasi = [];
+            $rawRecs = isset($decoded['rekomendasi_utama']) && is_array($decoded['rekomendasi_utama'])
+                ? $decoded['rekomendasi_utama']
+                : [];
+
+            foreach ($rawRecs as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $rekomendasi[] = [
+                    'judul'         => (string) (isset($row['judul']) ? $row['judul'] : 'Optimasi Bisnis'),
+                    'fokus_area'    => (string) (isset($row['fokus_area']) ? $row['fokus_area'] : 'Margin & HPP'),
+                    'prioritas'     => (string) (isset($row['prioritas']) ? $row['prioritas'] : 'Sedang'),
+                    'bukti_data'    => (string) (isset($row['bukti_data']) ? $row['bukti_data'] : ''),
+                    'langkah_aksi'  => (string) (isset($row['langkah_aksi']) ? $row['langkah_aksi'] : ''),
+                    'target_dampak' => (string) (isset($row['target_dampak']) ? $row['target_dampak'] : ''),
+                ];
+            }
 
             $result = [
                 'ringkasan_eksekutif' => (string) (isset($decoded['ringkasan_eksekutif']) ? $decoded['ringkasan_eksekutif'] : ''),
@@ -328,28 +225,7 @@ class AnalyticsAiAdvisorService
             );
             Cache::put($cacheKey, $fallback, now()->addMinutes(2));
             return $fallback;
-=======
->>>>>>> 620c970 (perbaikan ai fitur)
         }
-
-        $notice = $allRateLimited
-            ? 'Batas kuota gratis per menit/hari tercapai — menampilkan analisis cadangan dari data aktual.'
-            : 'Mode cadangan aktif (' . $lastError . '). Analisis tetap dihitung langsung dari data Anda.';
-
-        $fallback = $this->buildFallbackAnalysis($dashboardPayload, $days, $year, $notice);
-        Cache::put($cacheKey, $fallback, now()->addMinutes($allRateLimited ? 30 : 10));
-        return $fallback;
-    }
-
-    private function decodeJsonSafely($text)
-    {
-        if (!is_string($text) || trim($text) === '') {
-            return null;
-        }
-        $clean = trim($text);
-        $clean = preg_replace('/^```json\s*/i', '', $clean);$clean = preg_replace('/\s*```$/', '', $clean);
-        $decoded = json_decode(trim($clean), true);
-        return is_array($decoded) ? $decoded : null;
     }
 
     private function postJson($url, array $payload, $timeout = 12)

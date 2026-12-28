@@ -399,56 +399,60 @@ class OrderCheckoutController extends Controller
     }
 
     private function getAppSubfolderBaseUrl(Request $request)
-    {
-        $appUrl = trim((string) config('app.url'));
-        $appUrlPath = '';
-        if ($appUrl !== '') {
-            $parsedPath = parse_url($appUrl, PHP_URL_PATH);
-            if (is_string($parsedPath) && $parsedPath !== '' && $parsedPath !== '/') {
-                $appUrlPath = rtrim($parsedPath, '/');
-            }
+{
+    $appUrl = trim((string) config('app.url'));
+    $appUrlPath = '';
+    if ($appUrl !== '') {
+        $parsedPath = parse_url($appUrl, PHP_URL_PATH);
+        if (is_string($parsedPath) && $parsedPath !== '' && $parsedPath !== '/') {
+            $appUrlPath = rtrim($parsedPath, '/');
         }
-
-        $scriptName = str_replace('\\', '/', (string) $request->server('SCRIPT_NAME', ''));
-        $requestUri = str_replace('\\', '/', (string) $request->server('REQUEST_URI', ''));
-
-        $basePath = '';
-        if ($scriptName !== '' && preg_match('#^(.*?)/index\.php$#i', $scriptName, $m)) {
-            $basePath = rtrim($m[1], '/');
-        } elseif ($requestUri !== '') {
-            $uriPath = (string) parse_url($requestUri, PHP_URL_PATH);
-            if ($uriPath !== '' && preg_match('#^(.+?)/api(?:/|$)#i', $uriPath, $m)) {
-                $basePath = rtrim($m[1], '/');
-            }
-        }
-
-        if ($basePath === '' && $appUrlPath !== '') {
-            $basePath = $appUrlPath;
-        }
-
-        if ($basePath !== '' && substr($basePath, -7) !== '/public') {
-            $publicCandidate = public_path();
-            if (is_string($publicCandidate) && basename($publicCandidate) === 'public') {
-                $basePath = $basePath . '/public';
-            }
-        }
-
-        if ($appUrl !== '' && stripos($appUrl, 'http://localhost') !== 0 && stripos($appUrl, 'http://127.0.0.1') !== 0) {
-            $schemeHost = parse_url($appUrl, PHP_URL_SCHEME) . '://' . parse_url($appUrl, PHP_URL_HOST);
-            $port = parse_url($appUrl, PHP_URL_PORT);
-            if ($port) {
-                $schemeHost .= ':' . $port;
-            }
-            $hostBase = rtrim($schemeHost, '/');
-        } else {
-            $hostBase = rtrim((string) $request->getSchemeAndHttpHost(), '/');
-            if ($hostBase === '' && $appUrl !== '') {
-                $hostBase = rtrim($appUrl, '/');
-            }
-        }
-
-        return $hostBase . $basePath;
     }
+
+    $scriptName = str_replace('\\', '/', (string) $request->server('SCRIPT_NAME', ''));
+    $requestUri = str_replace('\\', '/', (string) $request->server('REQUEST_URI', ''));
+
+    $basePath = '';
+    if ($scriptName !== '' && preg_match('#^(.*?)/index\.php$#i', $scriptName, $m)) {
+        $basePath = rtrim($m[1], '/');
+    } elseif ($requestUri !== '') {
+        $uriPath = (string) parse_url($requestUri, PHP_URL_PATH);
+        if ($uriPath !== '' && preg_match('#^(.*?)/api(?:/|$)#i', $uriPath, $m)) {
+            $basePath = rtrim($m[1], '/');
+        }
+    }
+
+    if ($basePath === '' && $appUrlPath !== '') {
+        $basePath = $appUrlPath;
+    }
+
+    $publicCandidate = public_path();
+    $hasPublicDir = is_string($publicCandidate) && basename($publicCandidate) === 'public';
+    if ($hasPublicDir && substr($basePath, -7) !== '/public') {
+        $basePath = ($basePath === '' ? '' : $basePath) . '/public';
+    }
+
+    if ($appUrl !== '' && stripos($appUrl, 'http://localhost') !== 0 && stripos($appUrl, 'http://127.0.0.1') !== 0) {
+        $scheme = parse_url($appUrl, PHP_URL_SCHEME);
+        $host = parse_url($appUrl, PHP_URL_HOST);
+        $port = parse_url($appUrl, PHP_URL_PORT);
+
+        $hostBase = (is_string($scheme) && $scheme !== '' && is_string($host) && $host !== '')
+            ? ($scheme . '://' . $host . (!empty($port) ? ':' . $port : ''))
+            : '';
+
+        if ($hostBase === '') {
+            $hostBase = rtrim((string) $request->getSchemeAndHttpHost(), '/');
+        }
+    } else {
+        $hostBase = rtrim((string) $request->getSchemeAndHttpHost(), '/');
+        if ($hostBase === '' && $appUrl !== '') {
+            $hostBase = rtrim($appUrl, '/');
+        }
+    }
+
+    return rtrim($hostBase, '/') . $basePath;
+}
 
     private function buildStorageUrl(Request $request, $relativePath)
     {
@@ -901,220 +905,256 @@ class OrderCheckoutController extends Controller
      * terkait nomor order tersebut.
      */
     public function cancelOrder(Request $request, $code)
-    {
-        $orderCode = strtoupper(trim(urldecode((string) $code)));
-        if ($orderCode === '') {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Kode order wajib diisi.',
-            ], 422);
-        }
-
-        $reason = trim((string) $request->input('reason', 'Dibatalkan'));
-
-        try {
-            $result = DB::transaction(function () use ($orderCode, $reason) {
-                $order = DB::table('ecommerce_orders')
-                    ->where('order_code', $orderCode)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (!$order) {
-                    throw new RuntimeException("Pesanan {$orderCode} tidak ditemukan.");
-                }
-
-                $currentStatus = strtolower((string) ($order->order_status ?? ''));
-                if ($currentStatus === 'cancelled') {
-                    throw new RuntimeException("Pesanan {$orderCode} sudah dibatalkan sebelumnya.");
-                }
-
-                $items = DB::table('ecommerce_order_items')
-                    ->where('ecommerce_order_id', $order->id)
-                    ->get();
-
-                $hasRmCol = Schema::hasColumn('ecommerce_order_items', 'raw_material_id');
-
-                foreach ($items as $item) {
-                    $qty = (float) ($item->qty ?? 0);
-                    if ($qty <= 0) {
-                        continue;
-                    }
-
-                    $rmId = $hasRmCol ? (int) ($item->raw_material_id ?? 0) : 0;
-                    $productId = (int) ($item->product_id ?? 0);
-                    $type = strtolower((string) ($item->product_type_snapshot ?? 'retail'));
-                    $sku = strtoupper((string) ($item->sku_snapshot ?? ''));
-
-                    if ($rmId > 0 || strpos($sku, 'RM-') === 0) {
-                        $targetRmId = $rmId > 0 ? $rmId : (int) str_replace('RM-', '', $sku);
-                        if ($targetRmId > 0 && DB::table('raw_materials')->where('id', $targetRmId)->exists()) {
-                            DB::table('raw_materials')
-                                ->where('id', $targetRmId)
-                                ->lockForUpdate()
-                                ->update(['stock' => DB::raw('stock + ' . $qty)]);
-                        }
-                        continue;
-                    }
-
-                    if ($productId <= 0) {
-                        continue;
-                    }
-
-                    if ($type === 'resep' || $type === 'recipe') {
-                        $recipes = DB::table('product_recipes')
-                            ->where('product_id', $productId)
-                            ->get();
-
-                        foreach ($recipes as $rec) {
-                            $restoreQty = (float) ($rec->qty_needed ?? 0) * $qty;
-                            if ($restoreQty > 0 && (int) ($rec->raw_material_id ?? 0) > 0) {
-                                DB::table('raw_materials')
-                                    ->where('id', (int) $rec->raw_material_id)
-                                    ->lockForUpdate()
-                                    ->update(['stock' => DB::raw('stock + ' . $restoreQty)]);
-                            }
-                        }
-                    } else {
-                        if (DB::table('products')->where('id', $productId)->exists()) {
-                            DB::table('products')
-                                ->where('id', $productId)
-                                ->lockForUpdate()
-                                ->update(['stock' => DB::raw('stock + ' . $qty)]);
-                        }
-                    }
-                }
-
-                // Hanya order yang sudah selesai ('completed') yang masuk cashflow, jadi saat di-cancel entri cashflow-nya dibatalkan/dihapus
-                $cashflowReverted = false;
-                if ($currentStatus === 'completed') {
-                    $cashflowReverted = $this->revertCompletedOrderCashflow($order);
-                }
-
-                $currentPaymentStatus = strtolower((string) ($order->payment_status ?? ''));
-                // Default aman sesuai opsi payment_status yang dipakai: pertahankan 'paid' jika sudah lunas, selain itu 'rejected'
-                $nextPaymentStatus = $currentPaymentStatus === 'paid' ? 'paid' : 'rejected';
-
-                if (Schema::hasTable('ecommerce_orders') && Schema::hasColumn('ecommerce_orders', 'payment_status')) {
-                    try {
-                        $col = DB::selectOne("SHOW COLUMNS FROM `ecommerce_orders` LIKE 'payment_status'");
-                        $colType = strtolower((string) ($col->Type ?? ''));
-                        if (strpos($colType, 'enum(') === 0 && preg_match_all("/'([^']+)'/", $colType, $matches)) {
-                            $allowedEnum = array_map('strtolower', $matches[1] ?? []);
-                            if (!in_array($nextPaymentStatus, $allowedEnum, true)) {
-                                if (in_array('rejected', $allowedEnum, true)) {
-                                    $nextPaymentStatus = 'rejected';
-                                } elseif ($currentPaymentStatus !== '' && in_array($currentPaymentStatus, $allowedEnum, true)) {
-                                    $nextPaymentStatus = $currentPaymentStatus;
-                                } elseif (!empty($allowedEnum)) {
-                                    $nextPaymentStatus = $allowedEnum[0];
-                                }
-                            }
-                        }
-                    } catch (Throwable $e) {
-                        // Biarkan nilai fallback yang sudah ditentukan
-                    }
-                }
-
-                $updateOrder = [
-                    'order_status' => 'cancelled',
-                    'payment_status' => $nextPaymentStatus,
-                ];
-                if (Schema::hasColumn('ecommerce_orders', 'cancel_reason')) {
-                    $updateOrder['cancel_reason'] = $reason;
-                }
-                if (Schema::hasColumn('ecommerce_orders', 'updated_at')) {
-                    $updateOrder['updated_at'] = now();
-                }
-
-                DB::table('ecommerce_orders')
-                    ->where('id', $order->id)
-                    ->update($updateOrder);
-
-                return [
-                    'order' => DB::table('ecommerce_orders')->where('id', $order->id)->first(),
-                    'cashflow_reverted' => $cashflowReverted,
-                ];
-            });
-
-            $this->clearInventoryCache();
-
-            return response()->json([
-                'status' => 'success',
-                'message' => $result['cashflow_reverted']
-                    ? 'Pesanan dibatalkan, stok dikembalikan, dan cashflow order selesai diperbarui.'
-                    : 'Pesanan dibatalkan dan stok berhasil dikembalikan.',
-                'data' => $result['order'],
-            ]);
-        } catch (Throwable $e) {
-            return response()->json([
-                'status' => 'error',
-                'message' => $e->getMessage(),
-            ], 400);
-        }
+{
+    $orderCode = strtoupper(trim(urldecode((string) $code)));
+    if ($orderCode === '') {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Kode order wajib diisi.',
+        ], 422);
     }
+
+    $reason = trim((string) $request->input('reason', 'Dibatalkan'));
+    if ($reason === '') {
+        $reason = 'Dibatalkan';
+    }
+
+    try {
+        $result = DB::transaction(function () use ($orderCode, $reason) {
+            $order = DB::table('ecommerce_orders')
+                ->where('order_code', $orderCode)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$order) {
+                throw new \RuntimeException("Pesanan {$orderCode} tidak ditemukan.", 404);
+            }
+
+            $currentStatus = strtolower(trim((string) ($order->order_status ?? '')));
+            if ($currentStatus === 'cancelled') {
+                throw new \RuntimeException("Pesanan {$orderCode} sudah dibatalkan sebelumnya.", 422);
+            }
+
+            $items = DB::table('ecommerce_order_items')
+                ->where('ecommerce_order_id', $order->id)
+                ->get();
+
+            $hasRmCol = Schema::hasColumn('ecommerce_order_items', 'raw_material_id');
+
+            foreach ($items as $item) {
+                $qty = (float) ($item->qty ?? 0);
+                if ($qty <= 0) {
+                    continue;
+                }
+
+                $rmId = $hasRmCol ? (int) ($item->raw_material_id ?? 0) : 0;
+                $productId = (int) ($item->product_id ?? 0);
+                $type = strtolower(trim((string) ($item->product_type_snapshot ?? 'retail')));
+                $sku = strtoupper(trim((string) ($item->sku_snapshot ?? '')));
+
+                // 1. Item raw material langsung
+                if ($rmId > 0 || strpos($sku, 'RM-') === 0) {
+                    $targetRmId = $rmId > 0 ? $rmId : (int) preg_replace('/\D/', '', substr($sku, 3));
+                    if ($targetRmId > 0) {
+                        $rmRow = DB::table('raw_materials')
+                            ->where('id', $targetRmId)
+                            ->lockForUpdate()
+                            ->first();
+                        if ($rmRow) {
+                            DB::table('raw_materials')
+                                ->where('id', $rmRow->id)
+                                ->update(['stock' => DB::raw('COALESCE(stock, 0) + ' . $qty)]);
+                        }
+                    }
+                    continue;
+                }
+
+                if ($productId <= 0) {
+                    continue;
+                }
+
+                // 2. Produk berbasis resep / bahan baku
+                if ($type === 'resep' || $type === 'recipe') {
+                    $recipes = DB::table('product_recipes')
+                        ->where('product_id', $productId)
+                        ->get();
+
+                    foreach ($recipes as $rec) {
+                        $recRmId = (int) ($rec->raw_material_id ?? 0);
+                        $restoreQty = (float) ($rec->qty_needed ?? 0) * $qty;
+                        if ($restoreQty > 0 && $recRmId > 0) {
+                            $rmRow = DB::table('raw_materials')
+                                ->where('id', $recRmId)
+                                ->lockForUpdate()
+                                ->first();
+                            if ($rmRow) {
+                                DB::table('raw_materials')
+                                    ->where('id', $rmRow->id)
+                                    ->update(['stock' => DB::raw('COALESCE(stock, 0) + ' . $restoreQty)]);
+                            }
+                        }
+                    }
+                } else {
+                    // 3. Produk retail / reguler
+                    $prodRow = DB::table('products')
+                        ->where('id', $productId)
+                        ->lockForUpdate()
+                        ->first();
+                    if ($prodRow) {
+                        DB::table('products')
+                            ->where('id', $prodRow->id)
+                            ->update(['stock' => DB::raw('COALESCE(stock, 0) + ' . $qty)]);
+                    }
+                }
+            }
+
+            // Hanya order yang sudah selesai ('completed') yang masuk cashflow
+            $cashflowReverted = false;
+            if ($currentStatus === 'completed') {
+                $cashflowReverted = (bool) $this->revertCompletedOrderCashflow($order);
+            }
+
+            $currentPaymentStatus = strtolower(trim((string) ($order->payment_status ?? '')));
+            $nextPaymentStatus = $currentPaymentStatus === 'paid' ? 'paid' : 'rejected';
+
+            if (Schema::hasTable('ecommerce_orders') && Schema::hasColumn('ecommerce_orders', 'payment_status')) {
+                try {
+                    $col = DB::selectOne("SHOW COLUMNS FROM `ecommerce_orders` LIKE 'payment_status'");
+                    $colType = strtolower((string) ($col->Type ?? ''));
+                    if (strpos($colType, 'enum(') === 0 && preg_match_all("/'([^']+)'/", $colType, $matches)) {
+                        $allowedEnum = array_map('strtolower', $matches[1] ?? []);
+                        if (!in_array($nextPaymentStatus, $allowedEnum, true)) {
+                            if (in_array('rejected', $allowedEnum, true)) {
+                                $nextPaymentStatus = 'rejected';
+                            } elseif ($currentPaymentStatus !== '' && in_array($currentPaymentStatus, $allowedEnum, true)) {
+                                $nextPaymentStatus = $currentPaymentStatus;
+                            } elseif (!empty($allowedEnum)) {
+                                $nextPaymentStatus = $allowedEnum[0];
+                            }
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    // Pertahankan nilai fallback yang sudah ditentukan
+                }
+            }
+
+            $updateOrder = [
+                'order_status' => 'cancelled',
+                'payment_status' => $nextPaymentStatus,
+            ];
+            if (Schema::hasColumn('ecommerce_orders', 'cancel_reason')) {
+                $updateOrder['cancel_reason'] = $reason;
+            }
+            if (Schema::hasColumn('ecommerce_orders', 'updated_at')) {
+                $updateOrder['updated_at'] = now();
+            }
+
+            DB::table('ecommerce_orders')
+                ->where('id', $order->id)
+                ->update($updateOrder);
+
+            return [
+                'order' => DB::table('ecommerce_orders')->where('id', $order->id)->first(),
+                'cashflow_reverted' => $cashflowReverted,
+            ];
+        });
+
+        $this->clearInventoryCache();
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $result['cashflow_reverted']
+                ? 'Pesanan dibatalkan, stok dikembalikan, dan cashflow order selesai diperbarui.'
+                : 'Pesanan dibatalkan dan stok berhasil dikembalikan.',
+            'data' => $result['order'],
+        ]);
+    } catch (\RuntimeException $e) {
+        $codeStatus = (int) $e->getCode();
+        $httpCode = in_array($codeStatus, [404, 422], true) ? $codeStatus : 400;
+
+        return response()->json([
+            'status' => 'error',
+            'message' => $e->getMessage(),
+        ], $httpCode);
+    } catch (\Throwable $e) {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Gagal membatalkan pesanan: ' . $e->getMessage(),
+        ], 500);
+    }
+}
 
     public function uploadPaymentProof(Request $request, $code)
-    {
-        $orderCode = strtoupper(trim(urldecode((string) $code)));
-        $order = DB::table('ecommerce_orders')->where('order_code', $orderCode)->first();
-        if (!$order) {
-            return response()->json(['status' => 'error', 'message' => 'Pesanan tidak ditemukan.'], 404);
-        }
-
-        if (!$request->hasFile('payment_proof')) {
-            return response()->json(['status' => 'error', 'message' => 'File bukti transfer wajib diunggah.'], 422);
-        }
-
-        $check = $this->validatePaymentProofFile($request->file('payment_proof'), 5120);
-        if (!$check['ok']) {
-            return response()->json(['status' => 'error', 'message' => $check['message']], 422);
-        }
-
-        try {
-            $file = $request->file('payment_proof');
-            $safeCode = preg_replace('/[^A-Za-z0-9_-]/', '', $orderCode) ?: 'ORDER';
-            $fileName = 'payment_proof_' . $safeCode . '_' . time() . '_' . Str::random(6) . '.' . $check['ext'];
-            $newRelativePath = $file->storeAs('payment_proofs', $fileName, 'public');
-            $this->syncFileToPublicMirrors($newRelativePath);
-            $proofUrl = $this->buildStorageUrl($request, $newRelativePath);
-
-            DB::transaction(function () use ($order, $proofUrl) {
-                $current = DB::table('ecommerce_orders')->where('id', $order->id)->lockForUpdate()->first();
-                if ($current && !empty($current->payment_proof_url) && $current->payment_proof_url !== $proofUrl) {
-                    $this->deleteStoredMedia($current->payment_proof_url);
-                }
-
-                $updateData = [
-                    'payment_proof_url' => $proofUrl,
-                    'payment_status' => 'waiting_verification',
-                ];
-                if (Schema::hasColumn('ecommerce_orders', 'updated_at')) {
-                    $updateData['updated_at'] = now();
-                }
-
-                DB::table('ecommerce_orders')
-                    ->where('id', $order->id)
-                    ->update($updateData);
-            });
-
-            $updatedOrder = DB::table('ecommerce_orders')->where('id', $order->id)->first();
-            $items = DB::table('ecommerce_order_items')->where('ecommerce_order_id', $order->id)->get()->map(function ($row) {
-                return (array) $row;
-            })->all();
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Bukti transfer berhasil diunggah.',
-                'data' => $updatedOrder,
-                'whatsapp_url' => $this->buildWhatsappUrl($updatedOrder, $items),
-            ]);
-        } catch (Throwable $e) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Gagal mengunggah bukti transfer: ' . $e->getMessage(),
-            ], 500);
-        }
+{
+    $orderCode = strtoupper(trim(urldecode((string) $code)));
+    $order = DB::table('ecommerce_orders')->where('order_code', $orderCode)->first();
+    if (!$order) {
+        return response()->json(['status' => 'error', 'message' => 'Pesanan tidak ditemukan.'], 404);
     }
+
+    if (!$request->hasFile('payment_proof')) {
+        return response()->json(['status' => 'error', 'message' => 'File bukti transfer wajib diunggah.'], 422);
+    }
+
+    $check = $this->validatePaymentProofFile($request->file('payment_proof'), 5120);
+    if (!$check['ok']) {
+        return response()->json(['status' => 'error', 'message' => $check['message']], 422);
+    }
+
+    try {
+        $file = $request->file('payment_proof');
+        $safeCode = preg_replace('/[^A-Za-z0-9_-]/', '', $orderCode) ?: 'ORDER';
+        $fileName = 'payment_proof_' . $safeCode . '_' . time() . '_' . Str::random(6) . '.' . $check['ext'];
+        $newRelativePath = $file->storeAs('payment_proofs', $fileName, 'public');
+
+        if (!is_string($newRelativePath) || $newRelativePath === '') {
+            throw new \RuntimeException('File gagal disimpan ke storage publik.');
+        }
+
+        $this->syncFileToPublicMirrors($newRelativePath);
+        $proofUrl = $this->buildStorageUrl($request, $newRelativePath);
+
+        DB::transaction(function () use ($order, $proofUrl) {
+            $current = DB::table('ecommerce_orders')->where('id', $order->id)->lockForUpdate()->first();
+            if ($current && !empty($current->payment_proof_url) && $current->payment_proof_url !== $proofUrl) {
+                $this->deleteStoredMedia($current->payment_proof_url);
+            }
+
+            $updateData = [
+                'payment_proof_url' => $proofUrl,
+                'payment_status' => 'waiting_verification',
+            ];
+            if (Schema::hasColumn('ecommerce_orders', 'updated_at')) {
+                $updateData['updated_at'] = now();
+            }
+
+            DB::table('ecommerce_orders')
+                ->where('id', $order->id)
+                ->update($updateData);
+        });
+
+        $updatedOrder = DB::table('ecommerce_orders')->where('id', $order->id)->first();
+        $items = DB::table('ecommerce_order_items')
+            ->where('ecommerce_order_id', $order->id)
+            ->get()
+            ->map(function ($row) {
+                return (array) $row;
+            })
+            ->all();
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Bukti transfer berhasil diunggah.',
+            'data' => $updatedOrder,
+            'whatsapp_url' => $this->buildWhatsappUrl($updatedOrder, $items),
+        ]);
+    } catch (\Throwable $e) {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'Gagal mengunggah bukti transfer: ' . $e->getMessage(),
+        ], 500);
+    }
+}
 
     public function trackOrder($code)
     {
