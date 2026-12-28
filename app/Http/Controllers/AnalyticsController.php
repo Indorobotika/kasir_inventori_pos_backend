@@ -194,6 +194,40 @@ class AnalyticsController extends Controller
             rsort($availableYears);
         }
 
+        // 3c. Tren Tahunan / Year-over-Year (Net Profit = Harga Bersih - Tax - HPP)
+        $rawYearly = Order::where('status', 'success')
+            ->whereNotNull('created_at')
+            ->selectRaw("
+                YEAR(created_at) AS yr,
+                COUNT(*) AS transactions,
+                COALESCE(SUM({$cleanOrderSalesExpr}), 0) AS net_sales,
+                COALESCE(SUM(total_cost), 0) AS total_cost,
+                COALESCE(SUM({$cleanOrderProfitExpr}), 0) AS net_profit
+            ")
+            ->groupBy(DB::raw('YEAR(created_at)'))
+            ->orderBy(DB::raw('YEAR(created_at)'))
+            ->get()
+            ->keyBy('yr');
+
+        $yearlyTrend = [];
+        $yearsSorted = $availableYears;
+        sort($yearsSorted);
+
+        foreach ($yearsSorted as $yr) {
+            $yRow       = $rawYearly->get($yr);
+            $yNetSales  = $yRow ? (float) $yRow->net_sales : 0.0;
+            $yTotalCost = $yRow ? (float) $yRow->total_cost : 0.0;
+            $yNetProfit = $yRow ? (float) $yRow->net_profit : 0.0;
+
+            $yearlyTrend[] = [
+                'year'         => (int) $yr,
+                'transactions' => $yRow ? (int) $yRow->transactions : 0,
+                'net_sales'    => round($yNetSales, 2),
+                'total_cost'   => round($yTotalCost, 2),
+                'net_profit'   => round($yNetProfit, 2),
+            ];
+        }
+
         // 4. Produk & Bahan Terlaris (Berdasarkan Omzet & Profit)
         $idExpr         = 'COALESCE(order_details.product_id, order_details.raw_material_id)';
         $prodTypeExpr   = "CASE WHEN order_details.raw_material_id IS NOT NULL THEN 'raw_material' ELSE COALESCE(products.product_type, 'retail') END";
@@ -267,9 +301,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'name'    => isset($row->name) ? (string)$row->name : 'Bahan Dijual',
-                    'qty'     => (float) (isset($row->qty) ?$row->qty : 0),
-                    'revenue' => (float) (isset($row->revenue) ?$row->revenue : 0),
+                    'name'    => isset($row->name) ? (string) $row->name : 'Bahan Dijual',
+                    'qty'     => (float) (isset($row->qty) ? $row->qty : 0),
+                    'revenue' => (float) (isset($row->revenue) ? $row->revenue : 0),
                 ];
             })
             ->values()
@@ -289,9 +323,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'payment_method' => isset($row->payment_method) ? (string)$row->payment_method : 'CASH',
-                    'count'          => (int) (isset($row->count) ?$row->count : 0),
-                    'total'          => (float) (isset($row->total) ?$row->total : 0),
+                    'payment_method' => isset($row->payment_method) ? (string) $row->payment_method : 'CASH',
+                    'count'          => (int) (isset($row->count) ? $row->count : 0),
+                    'total'          => (float) (isset($row->total) ? $row->total : 0),
                 ];
             })
             ->values()
@@ -311,9 +345,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'platform' => isset($row->platform) ? (string)$row->platform : 'Offline Store',
-                    'count'    => (int) (isset($row->count) ?$row->count : 0),
-                    'total'    => (float) (isset($row->total) ?$row->total : 0),
+                    'platform' => isset($row->platform) ? (string) $row->platform : 'Offline Store',
+                    'count'    => (int) (isset($row->count) ? $row->count : 0),
+                    'total'    => (float) (isset($row->total) ? $row->total : 0),
                 ];
             })
             ->values()
@@ -333,9 +367,9 @@ class AnalyticsController extends Controller
             ->get()
             ->map(function ($row) {
                 return [
-                    'hour'  => (int) (isset($row->hour) ?$row->hour : 0),
-                    'count' => (int) (isset($row->count) ?$row->count : 0),
-                    'total' => (float) (isset($row->total) ?$row->total : 0),
+                    'hour'  => (int) (isset($row->hour) ? $row->hour : 0),
+                    'count' => (int) (isset($row->count) ? $row->count : 0),
+                    'total' => (float) (isset($row->total) ? $row->total : 0),
                 ];
             })
             ->values()
@@ -374,22 +408,25 @@ class AnalyticsController extends Controller
 
         // 9. Valuasi Stok Saat Ini (Berbasis HPP / cost_price)
         $rawMaterialsAll      = RawMaterial::select('id', 'name', 'stock', 'cost_price')->get();
-        $rawMaterialValuation =$rawMaterialsAll->sum(function ($rm) {$stock = isset($rm->stock) ? (float)$rm->stock : 0.0;
-            $cost  = isset($rm->cost_price) ? (float)$rm->cost_price : 0.0;
-            return max(0.0, $stock) * max(0.0,$cost);
+        $rawMaterialValuation = $rawMaterialsAll->sum(function ($rm) {
+            $stock = isset($rm->stock) ? (float) $rm->stock : 0.0;
+            $cost  = isset($rm->cost_price) ? (float) $rm->cost_price : 0.0;
+            return max(0.0, $stock) * max(0.0, $cost);
         });
 
         $nonRecipeProductsAll = Product::select('id', 'title', 'product_type', 'stock', 'cost_price')->get()
-            ->filter(function ($prod) {$pType = strtolower(trim((string) (isset($prod->product_type) ?$prod->product_type : 'retail')));
-                return !in_array($pType, ['resep', 'recipe'], true) &&$prod->stock !== null;
+            ->filter(function ($prod) {
+                $pType = strtolower(trim((string) (isset($prod->product_type) ? $prod->product_type : 'retail')));
+                return !in_array($pType, ['resep', 'recipe'], true) && $prod->stock !== null;
             });
 
-        $nonRecipeProductValuation =$nonRecipeProductsAll->sum(function ($prod) {$stock = isset($prod->stock) ? (float)$prod->stock : 0.0;
-            $cost  = isset($prod->cost_price) ? (float)$prod->cost_price : 0.0;
-            return max(0.0, $stock) * max(0.0,$cost);
+        $nonRecipeProductValuation = $nonRecipeProductsAll->sum(function ($prod) {
+            $stock = isset($prod->stock) ? (float) $prod->stock : 0.0;
+            $cost  = isset($prod->cost_price) ? (float) $prod->cost_price : 0.0;
+            return max(0.0, $stock) * max(0.0, $cost);
         });
 
-        $totalInventoryValuation = $rawMaterialValuation +$nonRecipeProductValuation;
+        $totalInventoryValuation = $rawMaterialValuation + $nonRecipeProductValuation;
 
         // 10. Ringkasan Per Kuartal (Q1 - Q4), Proyeksi Bulan Depan & Rasio Pertumbuhan Usaha
         $quarterDefs = [
@@ -399,14 +436,17 @@ class AnalyticsController extends Controller
             ['quarter' => 'Q4', 'months_label' => 'Okt–Des', 'months' => [10, 11, 12]],
         ];
 
-        $monthlyByNum = collect($monthlyTrend)->keyBy('month');$rawQuarters  = [];
+        $monthlyByNum = collect($monthlyTrend)->keyBy('month');
+        $rawQuarters  = [];
 
-        foreach ($quarterDefs as $qDef) {$qNetSales     = 0.0;
+        foreach ($quarterDefs as $qDef) {
+            $qNetSales     = 0.0;
             $qTotalCost    = 0.0;
             $qNetProfit    = 0.0;
             $qTransactions = 0;
 
-            foreach ($qDef['months'] as $mNum) {$mItem = $monthlyByNum->get($mNum);
+            foreach ($qDef['months'] as $mNum) {
+                $mItem = $monthlyByNum->get($mNum);
                 if ($mItem) {
                     $qNetSales     += (float) ($mItem['net_sales'] ?? 0);
                     $qTotalCost    += (float) ($mItem['total_cost'] ?? 0);
@@ -415,7 +455,7 @@ class AnalyticsController extends Controller
                 }
             }
 
-            $qMargin =$qNetSales > 0.0 ? round(($qNetProfit / $qNetSales) * 100, 1) : 0.0;
+            $qMargin = $qNetSales > 0.0 ? round(($qNetProfit / $qNetSales) * 100, 1) : 0.0;
 
             $rawQuarters[] = [
                 'quarter'      => $qDef['quarter'],
@@ -423,21 +463,23 @@ class AnalyticsController extends Controller
                 'net_sales'    => round($qNetSales, 2),
                 'total_cost'   => round($qTotalCost, 2),
                 'net_profit'   => round($qNetProfit, 2),
-                'transactions' =>$qTransactions,
+                'transactions' => $qTransactions,
                 'margin'       => $qMargin,
                 'has_activity' => ($qTransactions > 0 || abs($qNetSales) > 0 || abs($qTotalCost) > 0 || abs($qNetProfit) > 0),
             ];
         }
 
         $quarterlySummary = [];
-        foreach ($rawQuarters as$idx => $qRow) {$qoqPercent = null;
-            if ($idx > 0) {$prevProfit = (float) $rawQuarters[$idx - 1]['net_profit'];
+        foreach ($rawQuarters as $idx => $qRow) {
+            $qoqPercent = null;
+            if ($idx > 0) {
+                $prevProfit = (float) $rawQuarters[$idx - 1]['net_profit'];
                 if (abs($prevProfit) > 0.0) {
                     $qoqPercent = round((($qRow['net_profit'] - $prevProfit) / abs($prevProfit)) * 100, 1);
                 }
             }
-            $qRow['qoq_percent'] =$qoqPercent;
-            $quarterlySummary[]  =$qRow;
+            $qRow['qoq_percent'] = $qoqPercent;
+            $quarterlySummary[]  = $qRow;
         }
 
         $activeQuarters = array_values(array_filter($quarterlySummary, function ($q) {
@@ -447,17 +489,17 @@ class AnalyticsController extends Controller
             ? $activeQuarters[count($activeQuarters) - 1]
             : $quarterlySummary[count($quarterlySummary) - 1];
 
-        $avgMonthlyProfit = (int) round(((float)$currentQ['net_profit']) / 3);
-        $qoqFactor        =$currentQ['qoq_percent'] !== null
+        $avgMonthlyProfit = (int) round(((float) $currentQ['net_profit']) / 3);
+        $qoqFactor        = $currentQ['qoq_percent'] !== null
             ? max(-50.0, min(50.0, (float) $currentQ['qoq_percent']))
             : 0.0;
         $estimatedNextMonthProfit = (int) round($avgMonthlyProfit * (1 + ($qoqFactor / 100) * 0.25));
 
-        $hppToSalesRatio   =$netSales > 0.0 ? round(($totalHpp / $netSales) * 100, 1) : 0.0;
-        $stockToSalesRatio =$netSales > 0.0 ? round(($totalInventoryValuation / $netSales), 2) : 0.0;
-        $avgTransaction    =$transactionCount > 0 ? round($totalBillPeriod / $transactionCount) : 0;
-        $todayAvgBasket    =$todayCount > 0 ? round($todayRevenue / $todayCount) : 0;
-        $aovDiffPercent    = $avgTransaction > 0 ? round((($todayAvgBasket - $avgTransaction) /$avgTransaction) * 100, 1) : 0.0;
+        $hppToSalesRatio   = $netSales > 0.0 ? round(($totalHpp / $netSales) * 100, 1) : 0.0;
+        $stockToSalesRatio = $netSales > 0.0 ? round(($totalInventoryValuation / $netSales), 2) : 0.0;
+        $avgTransaction    = $transactionCount > 0 ? round($totalBillPeriod / $transactionCount) : 0;
+        $todayAvgBasket    = $todayCount > 0 ? round($todayRevenue / $todayCount) : 0;
+        $aovDiffPercent    = $avgTransaction > 0 ? round((($todayAvgBasket - $avgTransaction) / $avgTransaction) * 100, 1) : 0.0;
 
         $growthMetrics = [
             'quarterly_summary' => $quarterlySummary,
@@ -474,7 +516,7 @@ class AnalyticsController extends Controller
             ],
         ];
 
-        $payload =$sanitizeUtf8([
+        $payload = $sanitizeUtf8([
             'today' => [
                 'revenue'    => $todayRevenue,
                 'orders'     => $todayCount,
@@ -483,30 +525,31 @@ class AnalyticsController extends Controller
             'kpi' => [
                 'net_sales'           => $netSales,
                 'net_sales_growth'    => $calcGrowth($netSales, (float) (isset($prevStats->net_sales) ? $prevStats->net_sales : 0)),
-                'transactions'        =>$transactionCount,
+                'transactions'        => $transactionCount,
                 'transactions_growth' => $calcGrowth($transactionCount, (int) (isset($prevStats->transactions) ? $prevStats->transactions : 0)),
-                'hpp'                 =>$totalHpp,
+                'hpp'                 => $totalHpp,
                 'total_discount'      => (float) (isset($periodStats->total_discount) ? $periodStats->total_discount : 0),
                 'total_tax_deduction' => (float) (isset($periodStats->total_tax_deduction) ? $periodStats->total_tax_deduction : 0),
-                'items_sold'          =>$itemsSold,
+                'items_sold'          => $itemsSold,
                 'gross_profit'        => $grossProfit,
                 'profit_growth'       => $calcGrowth($grossProfit, (float) (isset($prevStats->gross_profit) ? $prevStats->gross_profit : 0)),
-                'margin_percent'      =>$margin,
+                'margin_percent'      => $margin,
                 'avg_transaction'     => $avgTransaction,
                 'total_bill'          => $totalBillPeriod,
             ],
             'inventory_valuation' => [
                 'total_valuation'              => round($totalInventoryValuation, 2),
                 'raw_material_valuation'       => round($rawMaterialValuation, 2),
-                'raw_material_count'           =>$rawMaterialsAll->count(),
+                'raw_material_count'           => $rawMaterialsAll->count(),
                 'non_recipe_product_valuation' => round($nonRecipeProductValuation, 2),
-                'non_recipe_product_count'     =>$nonRecipeProductsAll->count(),
+                'non_recipe_product_count'     => $nonRecipeProductsAll->count(),
             ],
             'growth_metrics'      => $growthMetrics,
             'selected_year'       => $selectedYear,
             'available_years'     => $availableYears,
             'daily_trend'         => $dailyTrend,
             'monthly_trend'       => $monthlyTrend,
+            'yearly_trend'        => $yearlyTrend,
             'top_products'        => $topProducts,
             'category_share'      => $categoryShare,
             'payment_methods'     => $paymentMethods,
@@ -518,6 +561,7 @@ class AnalyticsController extends Controller
 
         return response()->json($payload);
     }
+
 
         public function aiAnalysis(Request $request, AnalyticsAiAdvisorService $aiAdvisor)
     {
