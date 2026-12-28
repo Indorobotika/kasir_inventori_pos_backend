@@ -3,8 +3,11 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
+<<<<<<< HEAD
+=======
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+>>>>>>> 620c970 (perbaikan ai fitur)
 use RuntimeException;
 use Throwable;
 
@@ -159,6 +162,53 @@ class AnalyticsAiAdvisorService
         foreach ($candidateModels as $model) {
             $endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' . $model . ':generateContent?key=' . $apiKey;
 
+<<<<<<< HEAD
+            $payload = [
+                'systemInstruction' => [
+                    'parts' => [
+                        ['text' => $systemInstruction],
+                    ],
+                ],
+                'contents' => [
+                    [
+                        'role'  => 'user',
+                        'parts' => [
+                            ['text' => $userPrompt],
+                        ],
+                    ],
+                ],
+                'generationConfig' => [
+                    'temperature'      => 0.25,
+                    'responseMimeType' => 'application/json',
+                    'responseSchema'   => $responseSchema,
+                ],
+            ];
+
+            $httpRes     = $this->postJson($endpoint, $payload, 12);
+            $statusCode  = $httpRes['status'];
+            $decodedBody = $httpRes['body'];
+
+            if ($statusCode === 429) {
+                $fallback = $this->buildFallbackAnalysis(
+                    $dashboardPayload,
+                    $days,
+                    $year,
+                    'Batas kuota gratis per menit/hari tercapai — menampilkan analisis cadangan dari data aktual.'
+                );
+                Cache::put($cacheKey, $fallback, now()->addMinutes(3));
+                return $fallback;
+            }
+
+            if ($statusCode < 200 || $statusCode >= 300) {
+                $msg = data_get($decodedBody, 'error.message', 'Gagal menghubungi Gemini API (HTTP ' . $statusCode . ').');
+                throw new RuntimeException($msg);
+            }
+
+            $rawText = data_get($decodedBody, 'candidates.0.content.parts.0.text');
+            if (!is_string($rawText) || trim($rawText) === '') {
+                throw new RuntimeException('Respons AI kosong.');
+            }
+=======
             // 2 percobaan per model untuk mengatasi spike 503 sesaat
             for ($attempt = 1; $attempt <= 2; $attempt++) {
                 try {
@@ -181,6 +231,7 @@ class AnalyticsAiAdvisorService
                         $kesehatan = in_array($rawHealth, ['Sangat Sehat', 'Perlu Penajaman', 'Kritis'], true)
                             ? $rawHealth
                             : 'Perlu Penajaman';
+>>>>>>> 620c970 (perbaikan ai fitur)
 
                         $rekomendasi = [];
                         $rawRecs = isset($decoded['rekomendasi_utama']) && is_array($decoded['rekomendasi_utama'])
@@ -249,6 +300,36 @@ class AnalyticsAiAdvisorService
                     }
                 }
             }
+<<<<<<< HEAD
+
+            $result = [
+                'ringkasan_eksekutif' => (string) (isset($decoded['ringkasan_eksekutif']) ? $decoded['ringkasan_eksekutif'] : ''),
+                'tingkat_kesehatan'   => $kesehatan,
+                'skor_pertumbuhan'    => $skor,
+                'kekuatan_utama'      => array_values(array_map('strval', isset($decoded['kekuatan_utama']) && is_array($decoded['kekuatan_utama']) ? $decoded['kekuatan_utama'] : [])),
+                'risiko_kebocoran'    => array_values(array_map('strval', isset($decoded['risiko_kebocoran']) && is_array($decoded['risiko_kebocoran']) ? $decoded['risiko_kebocoran'] : [])),
+                'rekomendasi_utama'   => $rekomendasi,
+                'fokus_bulan_depan'   => (string) (isset($decoded['fokus_bulan_depan']) ? $decoded['fokus_bulan_depan'] : ''),
+                'model'               => $model,
+                'mode_label'          => 'AI Gratis (Gemini API)',
+                'notice'              => null,
+                'generated_at'        => now()->toDateTimeString(),
+                'from_cache'          => false,
+            ];
+
+            Cache::put($cacheKey, $result, now()->addHours(4));
+            return $result;
+        } catch (Throwable $e) {
+            $fallback = $this->buildFallbackAnalysis(
+                $dashboardPayload,
+                $days,
+                $year,
+                'Mode cadangan aktif (' . $e->getMessage() . '). Analisis tetap dihitung langsung dari data Anda.'
+            );
+            Cache::put($cacheKey, $fallback, now()->addMinutes(2));
+            return $fallback;
+=======
+>>>>>>> 620c970 (perbaikan ai fitur)
         }
 
         $notice = $allRateLimited
@@ -269,6 +350,41 @@ class AnalyticsAiAdvisorService
         $clean = preg_replace('/^```json\s*/i', '', $clean);$clean = preg_replace('/\s*```$/', '', $clean);
         $decoded = json_decode(trim($clean), true);
         return is_array($decoded) ? $decoded : null;
+    }
+
+    private function postJson($url, array $payload, $timeout = 12)
+    {
+        $ch = curl_init($url);
+        $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE);
+
+        curl_setopt_array($ch, [
+            CURLOPT_POST           => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => [
+                'Content-Type: application/json',
+                'Accept: application/json',
+            ],
+            CURLOPT_POSTFIELDS     => $jsonPayload,
+            CURLOPT_TIMEOUT        => (int) $timeout,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,
+        ]);
+
+        $rawBody = curl_exec($ch);
+        $curlErr = curl_error($ch);
+        $status  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($rawBody === false) {
+            throw new RuntimeException('Koneksi ke Gemini API gagal: ' . $curlErr);
+        }
+
+        $decoded = json_decode($rawBody, true);
+
+        return [
+            'status' => $status,
+            'body'   => is_array($decoded) ? $decoded : [],
+        ];
     }
 
     private function buildFallbackAnalysis($payload, $days, $year, $notice)
