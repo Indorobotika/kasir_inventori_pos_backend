@@ -20,12 +20,12 @@ class AnalyticsAiAdvisorService
         $primaryModel = config('services.gemini.free_model', 'gemini-4-hydrogen');
 
         // Daftar model berurutan: model utama dari config dulu, lalu fallback otomatis
-       $candidateModels = array_values(array_unique(array_filter([
-    $primaryModel,
-    'gemini-3.8-flash',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-])));
+        $candidateModels = array_values(array_unique(array_filter([
+            $primaryModel,
+            'gemini-3.5-flash-lite',
+            'gemini-3.8-flash',
+            'gemini-2.5-flash',
+        ])));
 
         $dataHash = md5(json_encode([
             'days'                => $days,
